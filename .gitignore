@@ -1,0 +1,19 @@
+# binaries (never commit)
+bin/
+bin/minivm*
+*.exe
+*.dll
+*.so
+*.dylib
+*.o
+*.a
+*.bin
+*.zip
+*.pdf
+
+# python
+__pycache__/
+*.pyc
+
+# os
+.DS_Store
