@@ -1,0 +1,13 @@
+================================================================================
+PHASE 0 - Read docs, repo/git setup, foundational documents      [2026-12-12 16:16:17 CST]
+================================================================================
+USER PROMPT:
+Follow all rules in AGENTS.md. First, read the project documentation and starter files before writing any implementation code (minivm-onepager.pdf; docs/README.md, language.md, running.md, values.md, cycles.md; all of docs/instructions/; all of examples/; ./optimize, ./evaluate, bin/minivm).
+Setup: (1) init git on main, origin = https://github.com/sfc-gh-anrodriguez/FDE-Optimizer.git; (2) create .gitignore FIRST (bin/, bin/minivm*, __pycache__/, *.pyc, .DS_Store, binaries) and make Commit #1 with only .gitignore + untouched starter files; (3) put every new file in solution/ (optimizer, evaluator, tests, scripts, docs, logs); root only gets .gitignore, AGENTS.md, START_HERE.md, ./optimize and ./evaluate wrappers; (4) create solution/logs/conversation_log.txt and terminal_logs.txt.
+Then create START_HERE.md and solution/docs/ARCHITECTURE.md (opcode catalog with NULL/error/order/cycle formulas, order-preservation rules, evaluator architecture, optimizer architecture, folder structure + file inventory, bin/minivm verification). No implementation code. Make Commit #2 (AGENTS.md, START_HERE.md, ARCHITECTURE.md, both logs), verify git status and git log --oneline, and wait for approval before pushing and starting Phase 1.
+
+CLARIFICATION (asked by assistant, answered by user):
+Starter bundle lives in take-home-assessment/minivm-takehome/ while AGENTS.md and the PDF are one level up. User chose: minivm-takehome/ is the git root (AGENTS.md copied into it).
+
+ASSISTANT FINAL REPLY:
+Phase 0 complete. Read all docs, examples and the PDF; bin/minivm runs (the PDF example gives 26 rows / 136 cycles, matching docs; all 8 examples run, cycles 13766, 3617, 8562, 18442, 5518, 6338, 2596, 1524). Git initialised at minivm-takehome/ on main with origin set. Commit #1 = .gitignore + untouched starter files (bin/ ignored). Commit #2 = AGENTS.md, START_HERE.md, solution/docs/ARCHITECTURE.md and both logs. Nothing pushed. Starter ./optimize and ./evaluate stubs are untouched (wrappers come in a later phase). Waiting for your approval to push to origin main and start Phase 1.

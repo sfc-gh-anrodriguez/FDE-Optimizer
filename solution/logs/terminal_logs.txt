@@ -1,0 +1,26 @@
+================================================================================
+PHASE 0 terminal log   [2026-12-12 16:16:17 CST]
+================================================================================
+$ cd .../take-home-assessment/minivm-takehome
+$ git init -b main
+Initialized empty Git repository in .../minivm-takehome/.git/
+$ git remote add origin https://github.com/sfc-gh-anrodriguez/FDE-Optimizer.git
+$ cat > .gitignore   (bin/, bin/minivm*, *.exe, *.dll, *.so, *.dylib, *.o, *.a, *.bin, *.zip, *.pdf, __pycache__/, *.pyc, .DS_Store)
+$ git add -A && git status --short
+A  .gitignore, docs/** (11 files), evaluate, optimize, examples/** (data.json, schema.json, 8 programs, 8 expected)   [bin/ not listed: ignored]
+$ git commit -m "chore: initial baseline of MiniVM take-home starter files (excluding binaries)"
+$ git log --oneline
+94024a8 chore: initial baseline of MiniVM take-home starter files (excluding binaries)
+$ mkdir -p solution/{optimizer,evaluator,tests,scripts,docs,logs}; cp ../AGENTS.md AGENTS.md
+$ cat optimize
+#!/bin/sh
+cat "$1"
+$ cat evaluate
+#!/bin/sh
+exit 0
+$ cat bin/minivm   (POSIX launcher selecting bin/minivm-<os>-<arch>; on this machine macos-aarch64)
+$ printf 'LOAD a, orders.o_amt\nGT m, a, 100.00\nIDX i, m\nGATHER big, a, i\nOUT big\n' > /tmp/big.mini
+$ bin/minivm /tmp/big.mini examples/data.json   -> 26 rows, cycles 136
+$ for i in 1..8: bin/minivm examples/programs/q000$i.mini examples/data.json   (rows, cycles)
+1 4 13766 | 2 7 3617 | 3 12 8562 | 4 1 18442 | 5 2 5518 | 6 30 6338 | 7 3 2596 | 8 3 1524
+$ bin/minivm --schema examples/data.json   -> tables: regions, customers, orders, categories, suppliers, products, lines, payments
