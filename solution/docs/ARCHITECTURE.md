@@ -230,6 +230,49 @@ schema.json ---> Schema model (constraints | stats) ----^            ^
 7. **Verification inside the optimizer (cheap).** Structural validity checks on the emitted program (types, register definitions, single `OUT`, limits), and a no-regression guard: if estimated cost of the result is not below the original's, emit the original.
 8. **Safety guard: 0.80 s.** A monotonic deadline is checked between passes and inside long loops. On expiry, stop and emit the best valid program produced so far (passes are individually valid transformations, so every intermediate is valid), otherwise the original. A top-level exception handler does the same. Imports and startup stay light so interpreter startup is not a significant part of the budget.
 
+### 5.1 As implemented (Phase 2: infrastructure, no rewrite passes yet)
+
+Code: `solution/optimizer/`, entry `cli.py`, wrapper `./optimize`. Python 3 stdlib only.
+
+```text
+program.mini --syntax.parse--> [Instr] --ir.build--> SSA Program --analysis.analyze--> facts
+                                                              \--cost.estimate (stats)--> est_cost
+   PASSES (empty in Phase 2) --> ir.emit --> re-compile + sanity checks --> stdout
+   any exception / Deadline / failed check  ------------------------------> original text verbatim
+```
+
+- **`syntax.py`: strict parser.** It holds a signature table for all 57 opcodes, with operand kinds: destination, group destination, register-or-literal (element-wise), column register, group register, literal, int >= 0, int >= 1, `table.column`, sort key, optional `NULLEQ`. It is quote-aware for comments and commas, case-insensitive for opcodes and keywords, and requires at least one register in element-wise instructions. It mirrors VM-verified literal rules: `.5` and `5.` are NUM; `+5`, `1e3` and `#2024-1-5#` are rejected; INT literals must fit 128 bits. Each literal keeps its **source text**, so re-emission never changes NUM scale (`1.00`) or string escapes. Anything else raises `ParseError`, which causes a fallback.
+- **`ir.py`: SSA/DAG IR and printer.** Each definition is a fresh `Value`, so overwritten registers are explicit. Each `Node` holds Values plus literal operands, and def-use lists are maintained. Reading a register before it is set, or using a group set where a column is expected (or the reverse), raises `ParseError`. In `HJOIN l, l, ...` the register holds the right-side positions. The printer keeps the original register names where they are unambiguous and uses `name_k` otherwise (collision-free), with one aligned instruction per line. Comments are dropped.
+- **`schema.py`: constraints vs stats.** `TableConstraints` holds `key` (which implies not-null and unique), `not_null`, `refs`, `check` (typed bounds) and `sorted`. `TableStats`/`ColumnStats` hold `rows`, `nulls`, `distinct`, `min`/`max`, `avg_bytes`, `common` and `histogram`. Accessors are split into hard facts (`not_null`, `check_bounds`) and estimates (`col_stats`, `rows`). A unit test enforces that `syntax`, `ir`, `analysis` and `cli` never touch stats.
+- **`analysis.py`: static facts (constraints and opcode rules only).**
+  - **Types:** a set of possible non-NULL types per value.
+  - **Nullability:** `LOAD` is nullable unless `not_null`/`key`. `IS`/`ISNULL` are never NULL. `NVL` is nullable only if both operands are. `GSUM`/`GMIN`/`GMAX` are non-NULL only over a `GROUP` of a non-NULL column; `GALL` can be empty.
+  - **Row spaces (length classes):** spaces are `table`, `filter` (IDX), `sorted` (same length as its parent), `slice`/`topk`, `join`, `groups` and `one`. Every element-wise op, `OUT`, aggregate and sort key list is checked for provably equal lengths.
+  - **Position provenance (`pos_into`):** this makes `GATHER` provably in range for IDX/SORT/TOPK/join/IOTA/GFIRST/GID positions and their compositions.
+  - **Error-safety (`may_error` with a reason) for every node:**
+    - type errors via type sets;
+    - division by a possibly-zero register;
+    - INT overflow via bit bounds: 32-bit columns, `check` bounds, literal sizes, `+1` bit for ADD, sum of bits for MUL, plus 22 bits for `GSUM`;
+    - NUM overflow via log10 magnitude bounds;
+    - the 2^96 INT-meets-NUM rule;
+    - `DATEADD` range;
+    - unprovable `GATHER` indices;
+    - unknown columns.
+  - **Output order requirement:** the same dataflow rule as the evaluator (a `SORT`/`TOPK` result reaching `OUT`).
+- **`cost.py`: the only stats reader.**
+  - **Formulas:** all `docs/cycles.md` formulas, with base 4, per-element bases and string-byte rules (shorter operand for comparisons, none for NVL-like ops, operands plus result otherwise). `SORT` cost is `2n` plus about `n log2 n - 1.25n` merge comparisons times the expected key-comparison cost (later keys weighted by the probability of a tie on earlier keys). `TOPK` cost follows the bounded insertion buffer model, plus shifts. `NLJOIN` is `L*R*(1+bytes) + 2*out`, `HJOIN` is `(L+R)*6 + bytes + 2*out`, and `GROUP`/aggregate costs are per row.
+  - **Estimates:** row counts come from `rows`. Selectivity comes from `common` (equality), the histogram (ranges, with repeated bounds handled), min/max, and `distinct` (column vs column). `YEAR(d) = y` is estimated from the date histogram, and month/day/dow use a 1/12, 1/30, 1/7 prior. String transforms (`UPPER`, `RTRIM`, `TRIM`, `NULLIFE`, `LEFT`, `SUBSTR`) are replayed on `common` values. Join output is `L*R*(1-nL)(1-nR)/max(dL,dR)` (plus the NULL pairs under `NULLEQ`). Group counts are the product of key distinct counts, capped at the row count.
+  - **Accuracy** (estimate / actual on the stats-source data): the 8 examples land at 0.90 to 1.02. Across 599 fuzz programs the median is 1.04, p10 0.81 and p90 1.58.
+- **`cli.py`: safety wrapper.**
+  - **Budget:** 0.80 s wall clock from process start, enforced by cooperative `check_deadline()` between stages plus a `SIGALRM` backstop on POSIX. `MINIVM_OPT_BUDGET` overrides it for tests only.
+  - **Fallback:** any exception (parse error, unknown construct, deadline, bad or missing schema, failed sanity check) prints the original program verbatim, and the process exits 0.
+  - **Sanity checks before printing:** the emitted program is re-parsed and re-analyzed. The OUT arity must be unchanged, the program must stay under 20,000 instructions, and the estimated cost must not regress.
+  - **Debug:** `--report` prints per-instruction types, nullability, ordered/position flags, may-error reasons and the estimated total. `MINIVM_OPT_DEBUG=1` explains fallbacks on stderr.
+- **Measured:**
+  - **Startup:** Python startup is about 26 ms plus about 10 ms of our imports. The optimize work itself is about 2 ms for the 123-line q0004.
+  - **Latency:** end to end, median about 50 ms and p95 about 56 ms over 607 programs, with one 126 ms outlier.
+  - **Correctness:** `./evaluate ./optimize` finds 0 defects in 703 cases (29.8 s).
+
 ## 6. Folder structure and file inventory
 
 ```text
@@ -239,7 +282,7 @@ solution/
 
 | Path | Origin | Purpose |
 |---|---|---|
-| `optimize` | starter (stub) | Still the identity stub; becomes a thin wrapper delegating to `solution/optimizer/` (Phase 2) |
+| `optimize` | starter, **replaced (Phase 2)** | Thin wrapper: `exec python3 "$(dirname "$0")/solution/optimizer/cli.py" "$@"` |
 | `evaluate` | starter, **replaced (Phase 1)** | Thin wrapper: `exec python3 "$(dirname "$0")/solution/evaluator/cli.py" "$@"` |
 | `bin/minivm` and `bin/minivm-*` | starter | VM launcher and binaries; **git-ignored, never committed** |
 | `docs/README.md`, `language.md`, `running.md`, `values.md`, `cycles.md` | starter | VM documentation (untouched) |
@@ -268,15 +311,15 @@ solution/
 | `solution/docs/AI_USAGE.md` | planned | Models used and token/spend estimate |
 | `solution/docs/BENCHMARKS.md` | planned | Cycle reductions per program |
 | `solution/evaluator/minimize.py` | planned | Delta-debugging of failures |
-| `solution/optimizer/parser.py` | planned | Lexer/parser to AST and back (exact literals) |
-| `solution/optimizer/ir.py` | planned | SSA/DAG IR with row-space annotations |
-| `solution/optimizer/schema.py` | planned | Constraint model vs stats model (strictly separated) |
-| `solution/optimizer/analysis.py` | planned | Liveness, nullability, uniqueness, order-sensitivity, may-error |
-| `solution/optimizer/cost.py` | planned | Analytical cycle estimator from `cycles.md` |
-| `solution/optimizer/passes/*.py` | planned | One module per pass family (dce, cse, pushdown, joins, sort, group, simplify) |
-| `solution/optimizer/emit.py` | planned | IR to program text, validity checks |
-| `solution/optimizer/main.py` | planned | Entry point with watchdog and fallback |
-| `solution/tests/test_optimizer.py` | planned | Optimizer unit tests |
+| `solution/optimizer/cli.py` | new (Phase 2) | Entry point: 0.80 s budget (cooperative plus SIGALRM), pipeline, sanity checks, verbatim fallback, `--report` |
+| `solution/optimizer/syntax.py` | new (Phase 2) | Strict parser: opcode signature table, literal rules, exact literal text |
+| `solution/optimizer/ir.py` | new (Phase 2) | SSA/DAG IR (Value/Node/Program), builder, collision-free naming, pretty-printer |
+| `solution/optimizer/schema.py` | new (Phase 2) | Schema loader: hard constraints vs stats, kept strictly separate |
+| `solution/optimizer/analysis.py` | new (Phase 2) | Types, nullability, row spaces, position provenance, error-safety, output-order requirement |
+| `solution/optimizer/cost.py` | new (Phase 2) | Analytical cycle estimator (cycles.md) with stats-based cardinality and selectivity |
+| `solution/optimizer/passes/*.py` | planned | Rewrite passes (Phase 3+), registered in `cli.PASSES` |
+| `solution/tests/test_optimizer.py` | new (Phase 2) | 21 tests: parser (accept/reject/idempotence/literal text), round-trip semantics, analysis facts, cost accuracy, stats isolation, safety wrapper, latency, quick evaluate |
+| `solution/scripts/check_infra.py` | new (Phase 2) | Round-trip/fallback rate, latency percentiles, estimate-vs-actual over examples and N fuzz programs |
 | `solution/scripts/bench.py` | planned | Cycles before/after on examples and fuzz programs |
 | `solution/scripts/audit.py` | planned | Pre-submission audit: no binaries, wrappers run, time limits, logs present |
 
@@ -304,4 +347,4 @@ Confirmed against `bin/minivm` in Phase 1:
 Still open:
 - Exact precision of `GSUM` when mixing INT and NUM, and range-check behavior near 2^96.
 - Whether the work limit can trigger on the optimized plan but not the original (e.g. a large `HJOIN`): the optimizer must not worsen worst-case work.
-- Interpreter startup cost for `./optimize` under the 1 s limit.
+- Interpreter startup cost for `./optimize` under the 1 s limit: resolved in Phase 2 (about 36 ms including imports).

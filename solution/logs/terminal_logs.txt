@@ -131,3 +131,60 @@ OK
   valid reorder_when_order_unspecified   rc=0 25.4s
   valid dce_and_rename                   rc=0 25.5sFULL_EVAL=1 python3 -m unittest -v solution.tests.test_evaluator  52.30s user 86.09s system 188% cpu 1:13.33 total
 
+
+
+================================================================================
+PHASE 2 terminal log   [2026-12-12 17:53:30 CST]
+================================================================================
+# VM syntax probes (/tmp/p/t.json)
+DATEADD e,d,a (register n) -> ok | ADD x,a,.5 -> ok "1.5" | ADD x,a,5. -> ok | ADD x,a,+5 -> error: expected a register or literal
+ADD x,a,-1.5 -> ok | ADD x,a,1e3 -> error: invalid number | LOAD a,T.A -> ok (case-insensitive) | ADD x,1,2 -> error: needs at least one register operand
+GROUP g,a; OUT g -> error: g holds groups | OUT a, -> error: missing operand | SORT p, a  desc   nl -> ok | LEFT x,s,-1 -> error
+SUBSTR x,s,0,2 -> error: positive integer | OUT twice -> error | TOPK n=10^41 -> ok | FILL f,7,1 -> error: expected a register
+LOAD a , t . a -> error | ADD x1,x1,1 -> ok | NEG x,5 -> error | GT x,d,#2024-1-5# -> error: invalid date literal
+
+# round-trip all examples through ./optimize (results identical to original)
+examples/programs/q0001.mini same ... examples/programs/q0008.mini same     (8/8)
+
+$ ./optimize --report examples/programs/q0008.mini examples/schema.json
+... order required: True ; estimated cycles: 1374   (actual 1524)
+
+$ python3 solution/scripts/check_infra.py --fuzz 200      (first version of the estimator)
+re-emitted: 207 fallback: 0 ; latency median 47.7 p95 53.1 max 86.1
+cost estimate / actual: median 1.036 p10 0.767 p90 1.799 ; q0002 7.210  q0005 0.577  q0006 2.201 (others 0.90-1.27)
+# fixes: range selectivity with repeated histogram bounds + common; join position distinct <= |L|,|R|; YEAR(d)=y via date
+#        histogram; month/day/dow priors; string transforms replayed on `common` values
+$ python3 solution/scripts/check_infra.py --fuzz 200
+q0001 1.018 q0002 0.944 q0003 0.959 q0004 0.992 q0005 0.896 q0006 0.979 q0007 0.992 q0008 0.902
+
+# startup / latency
+python3 -c pass 25.7 ms | python3 -S -c pass 23.3 ms | ./optimize q0004 50.0 ms | ./optimize q0008 49.6 ms
+in-process: imports 14.7ms (first run) / about 10ms (-X importtime: schema->json 5.6ms, decimal 1.7, signal 1.4, math 1.3)
+schema 0.3ms ; optimize(parse+analyze+cost+emit+recheck) 1.8ms on q0004
+
+$ python3 -m unittest -v solution.tests.test_optimizer
+FAILED (errors=10): AttributeError: module 'cli' has no attribute 'compile_program'   (evaluator/cli.py shadowed optimizer/cli.py)
+# fix: load optimizer cli via importlib (and evaluator cli likewise in test_evaluator)
+Ran 21 tests in 11.030s  OK
+
+$ python3 -m unittest solution.tests.test_optimizer solution.tests.test_evaluator
+Ran 31 tests in 61.811s  OK (skipped=1)
+
+$ time ./evaluate ./optimize
+evaluate: 703 cases (701 effective), 3167 optimized-vs-original runs, 29.8s
+evaluate: cycles original=2312953 optimized=2312953 (0.0% fewer); 0 runs where optimized cost more; 0 stats-source datasets rejected by VM
+evaluate: no defects found    rc=0
+
+$ python3 solution/scripts/check_infra.py --fuzz 600
+programs: 608 (valid on their data: 599, invalid/erroring: 9)
+re-emitted: 599   verbatim fallback on valid programs: 0
+optimize latency ms: median 51.6  p95 56.3  max 126.5
+cost estimate / actual: median 1.036  p10 0.810  p90 1.580  (n=599)
+   q0001 estimate/actual = 1.018
+   q0002 estimate/actual = 0.944
+   q0003 estimate/actual = 0.959
+   q0004 estimate/actual = 0.992
+   q0005 estimate/actual = 0.896
+   q0006 estimate/actual = 0.979
+   q0007 estimate/actual = 0.992
+   q0008 estimate/actual = 0.902

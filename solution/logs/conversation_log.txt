@@ -50,3 +50,32 @@ Results: unit suite 10 tests OK in 51.6s (73.2s with FULL_EVAL=1, which adds the
 stats-trusting ones, error-introducing hoisting, tie/NULL-placement sort bugs, crash/garbage/empty/slow.
 The first test failure was a bug in the test, not the evaluator: a bare `cat` also printed schema.json.
 Committed (not pushed).
+
+
+================================================================================
+PHASE 2 - Optimizer core infrastructure (parser, SSA IR, analysis, cost, safety)   [2026-12-12 17:53:30 CST]
+================================================================================
+USER PROMPT:
+Phase 2: Build the core infrastructure for ./optimize program.mini schema.json under solution/optimizer/ (pure Python 3
+stdlib, startup < 50ms) and update root ./optimize as a thin wrapper (python3 "$(dirname "$0")/solution/optimizer/cli.py"
+"$@"). Implement: (1) strict parser and pretty-printer for all MiniVM syntax/opcodes into an SSA/DAG IR; (2) static
+analysis: schema loader separating hard constraints (key, not_null, refs, check) from stats; type inference,
+column-length/relation tracking, nullability (hard constraints + opcode rules only), error-safety analysis, output-order
+requirement detection; (3) analytical cycle cost estimator implementing docs/cycles.md using stats (rows, avg_bytes,
+selectivity from common/histogram/distinct); (4) safety wrapper: 0.80s budget; on unknown constructs, timeout or failed
+sanity checks fall back to printing the original verbatim. Verify round-tripping all example and fuzzed programs passes
+./evaluate ./optimize with exit 0 and < 100ms latency. Update TESTING_GUIDE.md and ARCHITECTURE.md, append logs, commit.
+
+ASSISTANT FINAL REPLY:
+Phase 2 is done and committed (not pushed). solution/optimizer/ has syntax.py (strict parser, 57-opcode signature table,
+VM-verified literal rules, source-exact literal text), ir.py (SSA Values/Nodes, collision-free naming, pretty-printer),
+schema.py (constraints vs stats split), analysis.py (types, nullability, row spaces, GATHER index provenance, error-safety
+with reasons, output-order requirement; constraints only), cost.py (cycles.md formulas; the only stats reader) and
+cli.py (0.80s cooperative + SIGALRM budget, re-compile sanity checks, verbatim fallback, --report).
+./optimize is now a thin wrapper. No rewrite passes yet (PASSES = []), so the output is the re-emitted program.
+Verification: ./evaluate ./optimize found 0 defects in 703 cases (29.8s). check_infra over 8 examples + 600 fuzz
+programs: 599/599 valid programs re-emitted with 0 fallbacks; latency median 51.6ms, p95 56.3ms, one 126ms outlier.
+Startup is about 26ms Python + about 10ms imports. Cost estimates are within 0.90-1.02 of actual cycles on all 8
+examples (median 1.04 on fuzz) after fixing three estimator issues found on q0002/q0005/q0006.
+Tests: test_optimizer.py has 21 tests (11s). Run together with test_evaluator: 31 tests OK in 62s.
+A module-name clash (both packages have cli.py) is handled by loading each cli via importlib in the tests.

@@ -2,7 +2,7 @@
 
 Entry point for this MiniVM take-home. (The starter bundle's own `docs/README.md` documents the VM itself and is left untouched.)
 
-> Status: **Phase 1 complete: `./evaluate` is implemented** (differential tester: handcrafted adversarial corpus plus schema-aware fuzzing; about 24 s by default; self-verified against 4 valid and 21 buggy mock optimizers). `./optimize` is still the starter identity stub (Phase 2).
+> Status: **Phase 2 complete.** `./evaluate` is a differential tester (handcrafted adversarial corpus plus schema-aware fuzzing, self-verified against 4 valid and 21 buggy mock optimizers). `./optimize` now has its full infrastructure: strict parser, SSA IR, pretty-printer, constraint-only static analysis, stats-based cycle estimator, and a 0.80 s safety wrapper with verbatim fallback. It round-trips programs and applies **no rewrite passes yet** (Phase 3).
 
 ## Executive summary
 
@@ -32,8 +32,9 @@ bin/minivm examples/programs/q0001.mini examples/data.json
 # Produce the schema (constraints + stats) a program will be optimized against
 bin/minivm --schema examples/data.json > /tmp/schema.json
 
-# Optimize one program (currently the identity stub)
+# Optimize one program (Phase 2: parse -> analyze -> re-emit; no rewrites yet)
 ./optimize examples/programs/q0001.mini examples/schema.json
+./optimize --report examples/programs/q0001.mini examples/schema.json   # analysis + cost estimate
 
 # Evaluate an optimizer: exit 0 = no defects, 1 = defects (details on stderr)
 ./evaluate ./optimize; echo "exit=$?"
@@ -51,7 +52,7 @@ python3 -m unittest -v solution.tests.test_evaluator
 ├── AGENTS.md                  NEW  project rules for AI agents
 ├── START_HERE.md              NEW  this file
 ├── .gitignore                 NEW  protects bin/ and binaries
-├── optimize                   STARTER stub (to become a thin wrapper into solution/)
+├── optimize                   thin wrapper -> solution/optimizer/cli.py (Phase 2)
 ├── evaluate                   thin wrapper -> solution/evaluator/cli.py (Phase 1)
 ├── bin/                       STARTER VM launcher + binaries (git-ignored, never committed)
 ├── docs/                      STARTER VM documentation (untouched)

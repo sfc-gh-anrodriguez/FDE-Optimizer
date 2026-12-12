@@ -103,3 +103,37 @@ bin/minivm examples/programs/q0001.mini examples/data.json                      
 | `./evaluate ./optimize` (defaults: 103 corpus + 600 fuzz = 703 cases, about 3,200 compared runs) | 24.0 s, exit 0 |
 | unit suite (`python3 -m unittest -v solution.tests.test_evaluator`) | 51.6 s, 9 tests OK, 1 skipped |
 | a buggy optimizer, stopped at the first defect | 1 to 16 s |
+
+## 5. Optimizer (Phase 2: infrastructure)
+
+```sh
+./optimize examples/programs/q0001.mini examples/schema.json             # optimized (re-emitted) program
+./optimize --report examples/programs/q0008.mini examples/schema.json    # per-instruction analysis + estimated cycles
+MINIVM_OPT_DEBUG=1 ./optimize prog.mini schema.json                      # explains any fallback on stderr
+python3 -m unittest -v solution.tests.test_optimizer                     # about 11 s, 21 tests
+python3 solution/scripts/check_infra.py --fuzz 600                       # round-trip, latency, estimate accuracy
+./evaluate ./optimize                                                    # must exit 0
+```
+
+`--report` columns: source line, opcode, then each destination with its possible types, `!` (never NULL) or `?` (may be NULL), `ord` (a SORT/TOPK result reaches it), `pos` (a position column with proven provenance), and `safe` or `MAY-ERROR: <reason>`. The report ends with whether output order is required and the estimated total cycles.
+
+What `test_optimizer.py` covers:
+
+| Class | Checks |
+|---|---|
+| `TestParser` | all examples parse; emit is idempotent; literal spelling kept (`'it''s'`, `1.00`, `.5`, `#2024-01-31#`); case, comments and whitespace; `NULLEQ` and `HJOIN l, l`; 15 invalid programs rejected (each one also rejected by `bin/minivm`) |
+| `TestRoundTripSemantics` | overwritten registers and the shared-join-register case give identical VM results after renaming; all 8 examples are re-emitted (no fallback) with identical results |
+| `TestAnalysis` | nullability comes from `not_null`/`key` only, never from `stats` (also checked by grepping the source); type rules; `GSUM` over `GALL` vs `GROUP`; error-safety (literal vs register divisor, INT bit bounds from `check`, STR in arithmetic, IDX-proven vs arbitrary GATHER indices, DATEADD); output-order detection |
+| `TestCost` | exact (within 6%) where no selectivity is involved; the `docs/cycles.md` example (39 cycles); all 8 examples within 15%; only `cost.py` reads stats |
+| `TestSafetyWrapper` | verbatim fallback on an unknown opcode, on the deadline (`MINIVM_OPT_BUDGET=0`), and on a malformed or missing schema; latency median under 100 ms per program |
+| `TestEvaluatePasses` | `./evaluate ./optimize --fuzz 100` exits 0 |
+
+Run everything: `python3 -m unittest solution.tests.test_optimizer solution.tests.test_evaluator` (31 tests, about 62 s).
+
+Measured (macOS arm64):
+
+| Run | Result |
+|---|---|
+| `./evaluate ./optimize` (default, round-trip optimizer) | 703 cases, 0 defects, 29.8 s |
+| `check_infra.py --fuzz 600` | 599/599 valid programs re-emitted (0 fallbacks); latency median 51.6 ms, p95 56.3 ms, max 126.5 ms (one outlier); estimate/actual median 1.036, p10 0.81, p90 1.58; examples 0.90 to 1.02 |
+| interpreter startup plus imports | about 26 ms + about 10 ms; optimize work about 2 ms for q0004 |

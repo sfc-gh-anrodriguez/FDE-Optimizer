@@ -94,7 +94,11 @@ class TestCatchesBugs(unittest.TestCase):
 
 class TestCorpus(unittest.TestCase):
     def test_every_case_effective_and_opcode_coverage(self):
-        import cli
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "evaluator_cli", os.path.join(ROOT, "solution", "evaluator", "cli.py"))
+        cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli)
         used = set()
         dead = []
         for i, c in enumerate(cli._cases()):
