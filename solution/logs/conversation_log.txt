@@ -11,3 +11,42 @@ Starter bundle lives in take-home-assessment/minivm-takehome/ while AGENTS.md an
 
 ASSISTANT FINAL REPLY:
 Phase 0 complete. Read all docs, examples and the PDF; bin/minivm runs (the PDF example gives 26 rows / 136 cycles, matching docs; all 8 examples run, cycles 13766, 3617, 8562, 18442, 5518, 6338, 2596, 1524). Git initialised at minivm-takehome/ on main with origin set. Commit #1 = .gitignore + untouched starter files (bin/ ignored). Commit #2 = AGENTS.md, START_HERE.md, solution/docs/ARCHITECTURE.md and both logs. Nothing pushed. Starter ./optimize and ./evaluate stubs are untouched (wrappers come in a later phase). Waiting for your approval to push to origin main and start Phase 1.
+
+
+================================================================================
+PHASE 1 - Implement ./evaluate (differential tester) + self-verification   [2026-12-12 17:33:28 CST]
+================================================================================
+USER PROMPT (1/2):
+Phase 1: Implement ./evaluate OPTIMIZER in pure Python 3 stdlib under solution/evaluator/, root ./evaluate as thin
+wrapper (python3 "$(dirname "$0")/solution/evaluator/cli.py" "$@"). Equivalence oracle (original errors -> anything goes;
+optimizer fail / timeout >1.5s / invalid syntax / optimized errors -> defect; compare ncols, rows, NULLs, bools, strings,
+dates, exact INTs, NUMs within 1e-6 incl. "1.0" vs "1.00"; ordered vs multiset per whether the program specifies order).
+Targeted handcrafted suite (every opcode; stats-vs-constraints with stats-violating datasets; 3-valued logic, NULL join
+keys, NULLEQ, NF/NL; 128-bit overflow, DIV/IDIV/MOD by zero, NUM scale; duplicates, empty tables, all-NULL columns,
+self/multi-key joins, GROUP on empty input, SORT/TOPK ties, string/date edges) + schema-aware fuzzer. ProcessPoolExecutor,
+per-call timeouts, stop scheduling at 105s. Self-verification in solution/tests/test_evaluator.py: no-op (cat "$1") exits
+0, valid reorder optimizer exits 0, >=6 buggy mocks all caught. Run all tests, confirm no-op runtime 20-45s, create
+TESTING_GUIDE.md, update ARCHITECTURE.md inventory, append logs, clean commit.
+
+USER PROMPT (2/2, after interrupting a >15 min test run):
+Fix (1) leaked-semaphore warning / ProcessPoolExecutor shutdown (no os._exit, no orphan workers holding stdout/stderr,
+no hung worker on early defect exit); (2) find why TestNoFalsePositives + TestCatchesBugs took >15 min: run with -v, no
+tail; keep the unit suite ~45-60s total via smaller --fuzz / budgets; separately run ONE full default ./evaluate
+./optimize (target 20-45s). Then finish Phase 1 (TESTING_GUIDE.md, ARCHITECTURE.md, logs, commit).
+
+ASSISTANT FINAL REPLY:
+Root cause of the hang: cli.py ended with os._exit() after ex.shutdown(wait=False). Pool workers survived the parent and
+kept the test's stderr pipe open, so subprocess.run(capture_output=True) in the tests blocked indefinitely (and the
+abandoned pool leaked semaphores). Fixed: main() now returns normally; _stop_pool() cancels queued futures and waits for
+running ones (each is bounded by per-call timeouts), and only on the 117s hard stop terminates and reaps workers first.
+After a defect, scheduling stops immediately (--max-defects). Verified: no semaphore warnings and no orphan processes
+on both the clean and the early-defect path.
+Speed: the native bin/minivm-<os>-<arch> is called directly (about 40ms -> 7ms per call vs the launcher), and only the
+stats-source dataset goes through --schema (the VM re-validates constraints when it loads the others).
+The test suite runs evaluators concurrently with small --fuzz.
+Results: unit suite 10 tests OK in 51.6s (73.2s with FULL_EVAL=1, which adds the full default run). Full default
+./evaluate ./optimize: 703 cases, about 3,200 compared runs, 23.4-24.0s, exit 0. 4 valid optimizers pass (starter
+./optimize, cat "$1", output reorder when order is unspecified, DCE+rename). All 21 buggy mocks are caught, including 3
+stats-trusting ones, error-introducing hoisting, tie/NULL-placement sort bugs, crash/garbage/empty/slow.
+The first test failure was a bug in the test, not the evaluator: a bare `cat` also printed schema.json.
+Committed (not pushed).

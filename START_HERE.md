@@ -2,7 +2,7 @@
 
 Entry point for this MiniVM take-home. (The starter bundle's own `docs/README.md` documents the VM itself and is left untouched.)
 
-> Status: **Phase 0 complete (docs only, no implementation yet).** `./optimize` and `./evaluate` are still the starter stubs (identity optimizer / always-pass evaluator).
+> Status: **Phase 1 complete: `./evaluate` is implemented** (differential tester: handcrafted adversarial corpus plus schema-aware fuzzing; about 24 s by default; self-verified against 4 valid and 21 buggy mock optimizers). `./optimize` is still the starter identity stub (Phase 2).
 
 ## Executive summary
 
@@ -35,8 +35,11 @@ bin/minivm --schema examples/data.json > /tmp/schema.json
 # Optimize one program (currently the identity stub)
 ./optimize examples/programs/q0001.mini examples/schema.json
 
-# Evaluate an optimizer (currently a stub that always exits 0)
+# Evaluate an optimizer: exit 0 = no defects, 1 = defects (details on stderr)
 ./evaluate ./optimize; echo "exit=$?"
+
+# Self-verification of the evaluator (about 50 s)
+python3 -m unittest -v solution.tests.test_evaluator
 ```
 
 `bin/` is never committed. If `bin/minivm` doesn't run on your machine, ask for a build.
@@ -49,7 +52,7 @@ bin/minivm --schema examples/data.json > /tmp/schema.json
 ├── START_HERE.md              NEW  this file
 ├── .gitignore                 NEW  protects bin/ and binaries
 ├── optimize                   STARTER stub (to become a thin wrapper into solution/)
-├── evaluate                   STARTER stub (to become a thin wrapper into solution/)
+├── evaluate                   thin wrapper -> solution/evaluator/cli.py (Phase 1)
 ├── bin/                       STARTER VM launcher + binaries (git-ignored, never committed)
 ├── docs/                      STARTER VM documentation (untouched)
 ├── examples/                  STARTER schema.json, data.json, programs/*.mini, expected/*.json
@@ -66,8 +69,8 @@ bin/minivm --schema examples/data.json > /tmp/schema.json
 
 | Document | Purpose | Status |
 |---|---|---|
-| [solution/docs/ARCHITECTURE.md](solution/docs/ARCHITECTURE.md) | opcode catalog, order rules, optimizer and evaluator design, file inventory | written (Phase 0) |
-| [solution/docs/TESTING_GUIDE.md](solution/docs/TESTING_GUIDE.md) | how to run the unit tests, evaluator and benchmarks | planned |
+| [solution/docs/ARCHITECTURE.md](solution/docs/ARCHITECTURE.md) | opcode catalog, order rules, optimizer and evaluator design, file inventory | updated (Phase 1) |
+| [solution/docs/TESTING_GUIDE.md](solution/docs/TESTING_GUIDE.md) | how to run the evaluator, its options, the self-verification suite, and reproducing defects | written (Phase 1) |
 | [solution/docs/PLAN.md](solution/docs/PLAN.md) | written plan: what we'd do with days and unlimited compute | planned |
 | [solution/docs/AI_USAGE.md](solution/docs/AI_USAGE.md) | models used and approximate token and spend | planned |
 | [solution/docs/BENCHMARKS.md](solution/docs/BENCHMARKS.md) | cycle reductions per example program | planned |

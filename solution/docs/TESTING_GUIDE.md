@@ -1,0 +1,105 @@
+# Testing Guide
+
+All commands run from the bundle root (the folder with `bin/`, `docs/`, `examples/`). Everything is Python 3 standard library: there is nothing to install. `bin/minivm` must be present; it is git-ignored.
+
+## 1. Running the evaluator
+
+```sh
+./evaluate OPTIMIZER            # OPTIMIZER is run as: OPTIMIZER program.mini schema.json
+./evaluate ./optimize           # e.g. the starter identity optimizer -> exit 0
+```
+
+`OPTIMIZER` is split shell-style, so a command with arguments works: `./evaluate "python3 my_opt.py --fast"`.
+
+| Exit | Meaning |
+|---|---|
+| 0 | no defect found |
+| 1 | at least one defect (details on stderr) |
+| 2 | usage or environment error (e.g. `bin/minivm` missing) |
+
+Options (defaults in brackets):
+
+| Option | Purpose |
+|---|---|
+| `--fuzz N` [600] | number of random fuzz cases after the handcrafted corpus |
+| `--seed S` [20240607] | fuzz seed; the same seed reproduces the same cases |
+| `--jobs J` [min(8, cpus-1)] | worker processes |
+| `--max-defects K` [5] | stop scheduling once K defects are found |
+| `--budget SEC` [105] | no new cases after SEC seconds (capped at 105; hard stop at 117) |
+| `--no-corpus` | fuzz only |
+| `--out DIR` | where to save defect reproductions (default: a temp dir, deleted on a clean run) |
+
+Output (stderr): one `DEFECT [kind] case` block per defect, with the first differing row or the VM/optimizer error and the reproduction path. A summary follows: cases run, effective cases (the original succeeded on at least one dataset), compared runs, elapsed time, and total cycles original vs optimized.
+
+Defect kinds: `result_mismatch`, `optimized_program_error`, `optimizer_crash`, `optimizer_timeout` (over 1.5 s on two tries), `optimizer_empty`.
+
+### Reproducing a defect
+
+Each reproduction directory has `original.mini`, `optimized.mini`, `schema.json` (what the optimizer saw) and `data0.json` ... `dataN.json`. The message names the dataset (`hand1`, `gen-nulls`, `plain`, ...). Dataset labels are listed in order, so `hand0` is `data0.json`.
+
+```sh
+D=/path/from/report
+bin/minivm $D/original.mini  $D/data1.json
+bin/minivm $D/optimized.mini $D/data1.json
+```
+
+## 2. Self-verification suite
+
+```sh
+python3 -m unittest -v solution.tests.test_evaluator                # about 50 s
+FULL_EVAL=1 python3 -m unittest -v solution.tests.test_evaluator    # + one full default run (about 25 s more)
+```
+
+What it proves:
+
+| Test | Checks |
+|---|---|
+| `TestNoFalsePositives.test_valid_optimizers_pass` | 4 valid optimizers exit 0: the starter `./optimize`, literally `cat "$1"`, `reorder_valid` (reverses the output rows when no `SORT`/`TOPK` reaches `OUT`), and `dce_rename` (dead-code elimination plus renaming every register) |
+| `TestCatchesBugs.test_buggy_optimizers_caught` | all 21 buggy mock optimizers exit non-zero with a `DEFECT` line (list below) |
+| `TestCorpus` | every handcrafted case succeeds on at least one dataset, and the corpus covers all 57 opcodes |
+| `TestComparator` | `1.0` = `1.00`, 1e-6 relative tolerance, exact ints, type mismatches, trailing spaces, `007` vs `7`, ordered vs bag, bag with tolerance |
+| `TestOrderAnalysis` | sort reaching or not reaching `OUT`, through a group, register overwrite, `SLICE` without a sort; quote-aware parsing of `';'` and `','` inside literals |
+| `TestFullDefaultRun` (opt-in) | `./evaluate ./optimize` with default settings exits 0 in under 120 s |
+
+The evaluator runs inside the tests run concurrently (4 valid ones at a time with `--jobs 3`, and 5 buggy ones at a time with `--jobs 2 --fuzz 20 --max-defects 1`), which keeps the suite near 50 s.
+
+Buggy mock optimizers (`solution/tests/mutants/mutants.py MODE program schema`):
+
+| Mode | Bug | Caught by (typical) |
+|---|---|---|
+| `drop_filter` | `IDX` becomes `IOTA` | stats_min_filter_lt |
+| `swap_nf_nl` | NULL placement flipped in sort keys | stats_sorted_assumption |
+| `nulleq_flip` | adds/removes `NULLEQ` on joins | stats_distinct_join |
+| `trim_as_rtrim` | `TRIM` becomes `RTRIM` | str_ops |
+| `eq_to_is` | `EQ` becomes `IS` (NULL = NULL) | eq_self_null |
+| `and_or_swap` | `AND` becomes `OR` | not_and_3vl |
+| `nuke_wrap` | `WRAP` dropped | wrap_mul |
+| `topk_off_by_one` | `TOPK n` becomes `n-1` | topk_ties |
+| `slice_off_by_one` | `SLICE n` becomes `n+1` | sort_then_slice |
+| `sort_drop_last_key` | loses the tie-breaker key | sort_nf_nl |
+| `sort_unstable_desc_ties` | flips direction of the last key | stats_sorted_assumption |
+| `drop_first_filtered_row` | off-by-one filter | stats_max_filter |
+| `reverse_always` | reverses output even when sorted | stats_sorted_assumption |
+| `hoist_arith` | evaluates arithmetic/compares before the guarding filter (introduces errors) | div_guarded_by_filter |
+| `stats_trust_nulls` | `ISNULL` is FALSE when stats say `nulls=0` | stats_nulls_isnull |
+| `stats_trust_max` | `GT x, c` is FALSE when stats `max <= c` | stats_max_filter |
+| `stats_trust_unique` | `GROUP` is identity when stats say distinct = rows | stats_distinct_group |
+| `crash`, `garbage`, `empty`, `slow` | exit 3 / non-program output / no output / 5 s sleep | first case |
+
+Valid modes: `identity`, `reorder_valid`, `dce_rename`.
+
+## 3. Quick manual checks
+
+```sh
+./evaluate ./optimize; echo "exit=$?"                                           # expect 0, about 25 s
+./evaluate "python3 solution/tests/mutants/mutants.py drop_filter" --fuzz 20    # expect DEFECT, exit 1, about 1 s
+bin/minivm examples/programs/q0001.mini examples/data.json                       # reference run
+```
+
+## 4. Measured timings (macOS arm64, 10 cores)
+
+| Run | Time |
+|---|---|
+| `./evaluate ./optimize` (defaults: 103 corpus + 600 fuzz = 703 cases, about 3,200 compared runs) | 24.0 s, exit 0 |
+| unit suite (`python3 -m unittest -v solution.tests.test_evaluator`) | 51.6 s, 9 tests OK, 1 skipped |
+| a buggy optimizer, stopped at the first defect | 1 to 16 s |

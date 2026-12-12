@@ -122,25 +122,21 @@ Aggregate columns have one value per group (position `k` = group `k`) and `s` mu
 
 The spec: "Order doesn't matter unless the input program specifies it". Operationally, an optimizer must preserve the order of the result rows when the original's final row order is *determined* by an instruction, and may otherwise change it.
 
-**Order MUST be preserved (compare as sequences) when any of these sits in the dependency chain that determines the row order of the `OUT` columns:**
+**Rule implemented by the evaluator (`compare.order_specified`, Phase 1):** a forward dataflow pass over the **original** program marks the destination of every `SORT`/`TOPK` as *ordered*. Any instruction that reads an ordered register makes its destinations ordered, and a destination recomputed from unordered sources only (or re-`LOAD`ed) becomes unordered again. The result is compared:
 
-1. `SORT` or `TOPK` whose positions are (transitively) gathered into an `OUT` column. The full order is specified, **including tie order** (the sort is stable, so ties keep input order, and the input order itself may come from a join or earlier sort).
-2. The set of rows is itself order-dependent: `SLICE` (or `TOPK`) applied to a column or positions whose order is not otherwise fixed, or a `GMIN`/`GMAX` first-of-equals pick. The multiset of rows selected depends on order, so the upstream order must be kept exactly.
+1. **as a sequence** when any `OUT` operand is ordered, i.e. a `SORT`/`TOPK` result reaches the output (directly via `GATHER`, or through later joins, groups or expressions). The order is fully specified, **including tie order**: the sort is stable, so ties keep input order.
+2. **as a multiset (bag)** otherwise: filter, join and group pipelines with no sort reaching `OUT`.
 
-**Order MAY change (compare as multisets / bags) when:**
+Order-dependent *selection* without a sort (`SLICE` of unsorted rows, `GMIN`/`GMAX` first-of-equals) is compared as a bag. The bag check still demands exactly the same rows, so an optimizer that changes *which* rows a `SLICE` keeps is caught. Only the presentation order is free. This is the zero-false-positive choice: a bag match is necessary in every case, and a sequence match is demanded only where the program explicitly sorts.
 
-3. No `SORT`/`TOPK` feeds the output and no order-dependent selection (rule 2) exists. For example, filter-gather, join-gather, group-aggregate without a final sort.
-4. A sort never relaxes to bag comparison, even if its keys happen to be tie-free in the data: ties are only considered absent when a `key` constraint proves it, and the evaluator compares sorted outputs as sequences regardless.
-
-Corollaries and derived rules:
-- `GROUP` output order is first-appearance order. If the program does not sort afterward, the output order is a bag-level freedom, but group *membership* must be identical.
-- Join output order is by `(i, j)`. Swapping join sides or switching to a hash plan with another order is legal only if no downstream order-dependent instruction (rule 1 or 2) exists, or the order is restored by an explicit stable sort on `(i, j)`-equivalent keys.
-- The evaluator decides "ordered vs bag" by a static dataflow analysis of the **original** program: if `OUT`'s columns depend on a `SORT`/`TOPK`/`SLICE` position chain, compare sequences. Otherwise compare sorted multisets of canonicalized rows. The analysis is deliberately precise rather than defaulting to "ordered": a program is compared as a bag only when no `SORT`/`TOPK`/`SLICE`/`GMIN`/`GMAX` affects its output, and as a sequence otherwise. Because the spec makes the ordered case exact (stable sort, fully specified ties), strict sequence comparison there cannot produce a false positive.
-- Number comparison: INT exact; NUM and the INT/NUM mix within 1e-6 relative (using exact decimals first, falling back to relative-difference compare); STR/DATE/BOOL/NULL exact. Column count (`ncols`) must be equal.
+Corollaries for the optimizer:
+- `GROUP` output order is first-appearance order. If the program doesn't sort afterward, the group order is free, but group *membership* must be identical.
+- Join output order is by `(i, j)`. Swapping join sides or changing join order is legal when no sort reaches `OUT`, or when the sort's keys plus stable input order still give the same sequence. Tie order after a sort depends on the pre-sort row order, so reorderings upstream of a sort must preserve the relative order of rows with equal keys.
+- Cell comparison: INT (JSON integer) exact; NUM and INT/NUM mixes within 1e-6 relative using exact `Decimal` (`"1.0"` equals `"1.00"`); STR/DATE/BOOL/NULL exact; `ncols` and row counts equal. Digit-only strings are ambiguous (an INT beyond int64 prints as a string, as does an integral NUM), so they get the NUM tolerance rather than risking a false positive. Strings with leading zeros (`"007"`) are always compared exactly.
 
 ## 4. Architecture of `./evaluate`
 
-Contract: `./evaluate OPTIMIZER` where `OPTIMIZER program.mini schema.json` prints a program. Exit 0 = no defects, non-zero = at least one. Hard budget 2 minutes (internal deadline about 100 s). Uses `bin/minivm`. Language: Python 3 standard library only.
+Contract: `./evaluate OPTIMIZER` where `OPTIMIZER program.mini schema.json` prints a program. Exit 0 = no defects, 1 = at least one defect, 2 = usage/environment error. Hard budget 2 minutes (no new cases after 105 s, hard stop at 117 s). Uses `bin/minivm`. Language: Python 3 standard library only.
 
 ```text
         +--------------------+      +---------------------+
@@ -183,6 +179,27 @@ Components (see File Inventory):
 7. **Scheduler**: runs cases across a process pool until the deadline, with the curated corpus first and fuzzing after, and prints a summary (cases run, defects, warnings, seed). The seed is fixed by default and can be overridden, so failures reproduce.
 8. **Self-verification suite** (under `solution/tests/`): the evaluator must pass the identity optimizer (zero false positives), pass our real optimizer, and **catch every mutant optimizer** in a catalog of deliberately wrong optimizers (drops a filter, changes `NF` to `NL`, drops `NULLEQ`, reorders ties, replaces `HJOIN` NULL handling, unstable sort, pushes `DIV` ahead of its guarding filter, treats a sample-only statistic as a constraint, loses the `1.00` vs `1` group merge, and so on).
 
+### 4.1 As implemented (Phase 1)
+
+Code: `solution/evaluator/`, entry point `cli.py`, wrapper `./evaluate`. Python 3 stdlib only.
+
+- **Case** = program + list of table sets that share one set of declared constraints. The optimizer is shown `bin/minivm --schema` of dataset 0 (constraints plus *its* stats). Original and optimized programs are then run on **every** dataset. Corpus cases add `gen` generated datasets from the same constraints (profiles `empty`, `tiny`, `plain`, `nulls`, `dups`, `edge`, `big`). Fuzz cases use four datasets with different profiles, so the stats the optimizer saw are routinely false for the other datasets.
+- **Verdicts**:
+  - The original errors on a dataset: that dataset is ignored.
+  - The original errors on all datasets: the case is skipped and the optimizer is not called.
+  - The original succeeds somewhere and the optimizer crashes, exits non-zero, prints nothing, or exceeds **1.5 s**: defect. A timeout is retried once, so a CPU-contended first attempt can't cause a false positive.
+  - The optimized program errors in the VM (including invalid syntax) on a dataset where the original succeeded: defect.
+  - The results differ (section 3): defect.
+  - Higher cycles than the original are counted in the summary, never a defect.
+- **Datasets**: only dataset 0 (the stats source) goes through `--schema`. The other datasets are validated implicitly, because the VM re-checks constraints on load. A dataset the generator got wrong just makes the original error, so it can't produce a defect.
+- **Scheduling**: tasks are corpus cases first (handcrafted plus the 8 starter examples), then `--fuzz N` seeded fuzz cases (default 600, seed 20240607). A rolling window of `2 x jobs` futures runs on a `ProcessPoolExecutor` (default `min(8, cpus-1)` workers). New work stops at **105 s** (`--budget`), or once `--max-defects` (default 5) is reached. At **117 s**, workers are terminated and reaped. The pool always shuts down with `cancel_futures=True` and is waited on, and `main()` returns normally (no `os._exit`), so no orphan worker holds stdout/stderr open and no semaphores leak.
+- **Speed**: the native `bin/minivm-<os>-<arch>` is called directly, skipping the launcher's `uname`/`xattr` overhead (about 40 ms down to 7 ms per call). If it can't be executed directly, the evaluator falls back to `bin/minivm`. A default run does 703 cases and about 3,200 compared runs in about **24 s** on a 10-core Mac.
+- **Diagnostics**: every defect prints `DEFECT [kind] case` plus the first differing row or the error text to stderr. It also saves `original.mini`, `optimized.mini`, `schema.json` and all `data*.json` to a reproduction directory (`--out`, default a temp dir).
+- **Not yet implemented**: a delta-debugging minimizer and an example-program mutation fuzzer (planned).
+- **Program generator** (`proggen.py`): typed, row-space-aware pipelines over filter, join (`HJOIN`/`NLJOIN`, optional `NULLEQ`, self-joins), compute (every element-wise opcode, `FILL`, `IOTA`), `GROUP`/`GALL` with all aggregates and `GID`, `SORT`/`TOPK`, and `SLICE`. It adds legacy cruft such as unused loads and gather-everything filters, and reuses dead registers to exercise overwrites. About 99% of the generated programs are valid on generated data.
+- **Schema fuzzer** (`datagen.random_spec`): 1 to 3 tables with INT/NUM/STR/DATE columns, random `key`, `not_null`, `refs` (including self-references), `check` and `sorted`. The starter `examples/schema.json` is used for about 35% of fuzz cases.
+- **Corpus** (`corpus.py`): about 95 handcrafted cases covering every opcode, plus the 8 starter examples. The suite test asserts that every case is effective and that every opcode is covered. Categories: stats vs constraints (max/min/nulls/distinct/sortedness/common values), three-valued logic, sorting and ties, grouping (NULL keys, `1` vs `1.00`, empty `GALL`), arithmetic (128-bit, `WRAP`, guarded division, rounding), strings (`ß`, trailing spaces, multi-byte `LEFT`), dates (including 0001-01-01 and 9999-12-31), column ops, joins, and `p`/`c` key/refs/check/sorted cases.
+
 ## 5. Architecture of `./optimize`
 
 Contract: `./optimize program.mini schema.json` prints an optimized program on stdout, exits 0, and finishes in under 1 second. If anything goes wrong (parse error, unknown construct, internal error, deadline) it prints the **original program unchanged**. Language: Python 3 standard library only.
@@ -222,24 +239,35 @@ solution/
 
 | Path | Origin | Purpose |
 |---|---|---|
-| `optimize` | starter (stub) | Becomes a thin wrapper delegating to `solution/optimizer/` |
-| `evaluate` | starter (stub) | Becomes a thin wrapper delegating to `solution/evaluator/` |
+| `optimize` | starter (stub) | Still the identity stub; becomes a thin wrapper delegating to `solution/optimizer/` (Phase 2) |
+| `evaluate` | starter, **replaced (Phase 1)** | Thin wrapper: `exec python3 "$(dirname "$0")/solution/evaluator/cli.py" "$@"` |
 | `bin/minivm` and `bin/minivm-*` | starter | VM launcher and binaries; **git-ignored, never committed** |
 | `docs/README.md`, `language.md`, `running.md`, `values.md`, `cycles.md` | starter | VM documentation (untouched) |
 | `docs/instructions/*.md` (arithmetic, columns, dates, grouping, joins, logic, sorting, strings, README) | starter | Per-opcode reference (untouched) |
 | `examples/schema.json`, `examples/data.json` | starter | Example schema/stats and table data |
-| `examples/programs/q0001.mini` ... `q0008.mini` | starter | Example legacy programs |
+| `examples/programs/q0001.mini` ... `q0008.mini` | starter | Example legacy programs (also evaluator corpus cases) |
 | `examples/expected/q0001.json` ... `q0008.json` | starter | Expected outputs of the examples |
 | `.gitignore` | new (Phase 0) | Keeps `bin/`, binaries, caches, `.DS_Store` out of git |
 | `AGENTS.md` | new (Phase 0) | Project rules for AI agents |
 | `START_HERE.md` | new (Phase 0) | Entry-point guide |
+| `solution/__init__.py`, `solution/tests/__init__.py` | new (Phase 1) | Empty; let `python3 -m unittest solution.tests.test_evaluator` import the tests |
 | `solution/docs/ARCHITECTURE.md` | new (Phase 0) | This document |
+| `solution/docs/TESTING_GUIDE.md` | new (Phase 1) | How to run the evaluator, its options, and the self-verification suite |
 | `solution/logs/conversation_log.txt` | new (Phase 0) | Prompts and replies per phase |
 | `solution/logs/terminal_logs.txt` | new (Phase 0) | Commands and outputs per phase |
-| `solution/docs/TESTING_GUIDE.md` | planned | How to run tests, evaluator, benchmarks |
+| `solution/evaluator/cli.py` | new (Phase 1) | Entry point: case building, process-pool scheduler, time budget, verdicts, report, exit codes |
+| `solution/evaluator/runner.py` | new (Phase 1) | `bin/minivm` (native binary preferred) and optimizer invocation with timeouts and retry |
+| `solution/evaluator/compare.py` | new (Phase 1) | Order-specified dataflow analysis; ordered and multiset comparison with 1e-6 NUM tolerance |
+| `solution/evaluator/mini.py` | new (Phase 1) | Quote-aware program line parser and opcode list |
+| `solution/evaluator/datagen.py` | new (Phase 1) | Constraint-respecting data generator (7 profiles) and random schema generator |
+| `solution/evaluator/proggen.py` | new (Phase 1) | Typed, row-space-aware random program generator |
+| `solution/evaluator/corpus.py` | new (Phase 1) | Handcrafted adversarial cases and the starter example programs |
+| `solution/tests/test_evaluator.py` | new (Phase 1) | Self-verification: valid optimizers pass, 21 buggy optimizers caught, corpus effectiveness and opcode coverage, comparator and order-analysis unit tests |
+| `solution/tests/mutants/mutants.py` | new (Phase 1) | Mock optimizers: 3 valid (identity, reorder when order is unspecified, DCE+rename) and 21 buggy |
 | `solution/docs/PLAN.md` | planned | Written plan for "a few days and unlimited compute" |
 | `solution/docs/AI_USAGE.md` | planned | Models used and token/spend estimate |
 | `solution/docs/BENCHMARKS.md` | planned | Cycle reductions per program |
+| `solution/evaluator/minimize.py` | planned | Delta-debugging of failures |
 | `solution/optimizer/parser.py` | planned | Lexer/parser to AST and back (exact literals) |
 | `solution/optimizer/ir.py` | planned | SSA/DAG IR with row-space annotations |
 | `solution/optimizer/schema.py` | planned | Constraint model vs stats model (strictly separated) |
@@ -248,15 +276,7 @@ solution/
 | `solution/optimizer/passes/*.py` | planned | One module per pass family (dce, cse, pushdown, joins, sort, group, simplify) |
 | `solution/optimizer/emit.py` | planned | IR to program text, validity checks |
 | `solution/optimizer/main.py` | planned | Entry point with watchdog and fallback |
-| `solution/evaluator/runner.py` | planned | `bin/minivm` wrapper |
-| `solution/evaluator/datagen.py` | planned | Constraint-respecting schema/data fuzzer |
-| `solution/evaluator/proggen.py` | planned | Typed program generator, templates, mutations |
-| `solution/evaluator/corpus.py` | planned | Targeted adversarial cases |
-| `solution/evaluator/compare.py` | planned | Order analysis and 1e-6 comparator |
-| `solution/evaluator/minimize.py` | planned | Delta-debugging of failures |
-| `solution/evaluator/main.py` | planned | Scheduler, verdicts, exit codes |
-| `solution/tests/test_*.py` | planned | Unit tests |
-| `solution/tests/mutants/` | planned | Deliberately wrong optimizers the evaluator must catch |
+| `solution/tests/test_optimizer.py` | planned | Optimizer unit tests |
 | `solution/scripts/bench.py` | planned | Cycles before/after on examples and fuzz programs |
 | `solution/scripts/audit.py` | planned | Pre-submission audit: no binaries, wrappers run, time limits, logs present |
 
@@ -271,9 +291,17 @@ $ bin/minivm /tmp/big.mini examples/data.json
 
 This yields 26 rows and 136 cycles, matching `docs/README.md`. All eight example programs also run (rows / cycles): q0001 4/13766, q0002 7/3617, q0003 12/8562, q0004 1/18442, q0005 2/5518, q0006 30/6338, q0007 3/2596, q0008 3/1524. These cycle counts are the baseline the optimizer will be benchmarked against.
 
-## 8. Open questions for Phase 1 (to resolve empirically)
+## 8. Empirical findings and open questions
 
-- `IDX` on a non-BOOL column, `GATHER` with NULL or negative indices, `SLICE n=0`, `TOPK n=0`, `FILL` with a NULL literal: confirm behavior.
+Confirmed against `bin/minivm` in Phase 1:
+- `IDX` on a non-BOOL column is an error (`IDX needs BOOL values, got INT`).
+- `GATHER` with a NULL index is an error (`index must be an INT, got NULL`).
+- `SLICE n=0` and `TOPK n=0` give empty results. `FILL` accepts NULL, DATE, BOOL and STR literals.
+- `NULLEQ` is a separate comma-separated operand (`HJOIN l, r, a, b, NULLEQ`).
+- A NUM sum of an INT and NUM prints without forced decimals (`2 + 3.0` can print `"5"`).
+- Stored NUM values must be below 1e28 (`2^96-1` is rejected even though its mantissa fits).
+
+Still open:
 - Exact precision of `GSUM` when mixing INT and NUM, and range-check behavior near 2^96.
 - Whether the work limit can trigger on the optimized plan but not the original (e.g. a large `HJOIN`): the optimizer must not worsen worst-case work.
 - Interpreter startup cost for `./optimize` under the 1 s limit.
