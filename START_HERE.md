@@ -129,7 +129,7 @@ machine, ask for a build.
     ├── tests/                  test_optimizer.py, test_evaluator.py, mutants/
     ├── scripts/                quick, benchmark, stress, check_infra, audit_submission
     ├── docs/                   ARCHITECTURE, TESTING_GUIDE, PLAN, AI_USAGE, BENCHMARKS
-    └── logs/                   conversation_log.txt, terminal_logs.txt
+    └── logs/                   session_raw.jsonl (raw session transcript)
 ```
 
 The full per-file inventory, separating starter files from ours, is in
@@ -144,8 +144,7 @@ The full per-file inventory, separating starter files from ours, is in
 | [solution/docs/BENCHMARKS.md](solution/docs/BENCHMARKS.md) | Generated benchmark report: per-suite and per-program cycles, latency percentiles |
 | [solution/docs/PLAN.md](solution/docs/PLAN.md) | **Requirement 2**: what I would do with a few days and unlimited compute (SMT-verified rewrites, Cascades/e-graph search, correlated estimation, coverage-guided fuzzing, portfolio + CI) |
 | [solution/docs/AI_USAGE.md](solution/docs/AI_USAGE.md) | **Requirement 3**: AI models and spend, workflow, key decisions per phase, and what each verification mechanism caught |
-| [solution/logs/conversation_log.txt](solution/logs/conversation_log.txt) | Every prompt and reply, per phase, unedited |
-| [solution/logs/terminal_logs.txt](solution/logs/terminal_logs.txt) | Every command and its output, including each failure and its fix |
+| [solution/logs/session_raw.jsonl](solution/logs/session_raw.jsonl) | The complete, unedited raw session transcript: every prompt, reply and tool call |
 | [AGENTS.md](AGENTS.md) | The standing rules the agent worked under |
 
 ### Where to look first
@@ -154,5 +153,6 @@ The full per-file inventory, separating starter files from ours, is in
   and the [order-preservation rule](solution/docs/ARCHITECTURE.md#3-when-output-order-must-be-preserved).
 - **What does it actually rewrite?** [Passes as implemented](solution/docs/ARCHITECTURE.md#52-passes-as-implemented-phase-3),
   one subsection per pass with its legality argument and measured effect.
-- **How did the work go?** `solution/logs/terminal_logs.txt` records every failure and fix,
-  including the two real bugs and the two cases where my first approach measured worse.
+- **How did the work go?** `solution/logs/session_raw.jsonl` is the raw transcript of every
+  command and its output, including the two real bugs and the two cases where my first
+  approach measured worse.

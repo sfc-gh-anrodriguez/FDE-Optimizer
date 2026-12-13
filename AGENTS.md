@@ -6,9 +6,7 @@
   - `solution/tests/` — unit tests and evaluator self-verification suite
   - `solution/scripts/` — benchmarking and pre-submission audit scripts
   - `solution/docs/` — `ARCHITECTURE.md`, `TESTING_GUIDE.md`, `PLAN.md`, `AI_USAGE.md`, `BENCHMARKS.md`
-  - `solution/logs/` — `conversation_log.txt` (record of prompts and assistant replies) and `terminal_logs.txt` (record of shell commands and outputs)
+  - `solution/logs/` — `session_raw.jsonl`, the complete, unedited raw session transcript (every prompt, reply and tool call), copied as-is from the agent's own conversation history; not a hand-written summary
 - **Root Directory Hygiene & Zero Collisions with Starter Files:** Do NOT modify or overwrite `docs/README.md` or any original documentation file. At the repo root, only add or touch: `.gitignore`, `AGENTS.md`, `START_HERE.md`, and thin executable wrappers `./optimize` and `./evaluate` delegating to `solution/`.
 - **Living Documentation:** Keep `START_HERE.md`, `solution/docs/ARCHITECTURE.md`, and `solution/docs/TESTING_GUIDE.md` updated at the end of every phase.
-- **Conversation & Terminal Logging:** At the end of every turn/phase, append:
-  1. The user prompt and your final written reply (with phase header and timestamp) to `solution/logs/conversation_log.txt`.
-  2. All key terminal commands run during that phase and their stdout/stderr outputs to `solution/logs/terminal_logs.txt`.
+- **Session Logging:** Do not hand-write prompt/reply or terminal-command summaries into `solution/logs/`. Instead, keep `solution/logs/session_raw.jsonl` in sync with the agent's actual raw session history for this project, copied byte-for-byte from the conversation history file, so it is never an edited or reconstructed record.

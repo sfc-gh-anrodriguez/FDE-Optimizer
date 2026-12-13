@@ -22,13 +22,11 @@ tokens or how much spend") and documents how the work was actually done.
 > - `[TODO: path/to/session-file-1]`
 > - `[TODO: path/to/session-file-2]`
 >
-> The two work logs committed in this repository are complete and unedited as produced during
-> the session:
->
-> - [`solution/logs/conversation_log.txt`](../logs/conversation_log.txt) — every prompt and
->   the assistant's final written reply, per phase, with timestamps (118 lines).
-> - [`solution/logs/terminal_logs.txt`](../logs/terminal_logs.txt) — the commands run in each
->   phase with their output, including every failure and what fixed it (329 lines).
+> The raw session transcript is committed at
+> [`solution/logs/session_raw.jsonl`](../logs/session_raw.jsonl): the complete, unedited
+> conversation history for this project (every user message, every assistant reply, and every
+> tool call and its result), copied byte-for-byte from the agent's own session history file.
+> It is not a hand-written summary and was not reconstructed after the fact.
 
 ---
 

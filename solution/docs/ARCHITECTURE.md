@@ -433,8 +433,7 @@ solution/
 | `solution/__init__.py`, `solution/tests/__init__.py` | new (Phase 1) | Empty; let `python3 -m unittest solution.tests.test_evaluator` import the tests |
 | `solution/docs/ARCHITECTURE.md` | new (Phase 0) | This document |
 | `solution/docs/TESTING_GUIDE.md` | new (Phase 1) | How to run the evaluator, its options, and the self-verification suite |
-| `solution/logs/conversation_log.txt` | new (Phase 0) | Prompts and replies per phase |
-| `solution/logs/terminal_logs.txt` | new (Phase 0) | Commands and outputs per phase |
+| `solution/logs/session_raw.jsonl` | new (Phase 0, updated through Phase 4) | The complete, unedited raw agent session transcript (every prompt, reply and tool call), copied byte-for-byte from the conversation history file. Not a hand-written summary. |
 | `solution/evaluator/cli.py` | new (Phase 1) | Entry point: case building, process-pool scheduler, time budget, verdicts, report, exit codes |
 | `solution/evaluator/runner.py` | new (Phase 1) | `bin/minivm` (native binary preferred) and optimizer invocation with timeouts and retry |
 | `solution/evaluator/compare.py` | new (Phase 1) | Order-specified dataflow analysis; ordered and multiset comparison with 1e-6 NUM tolerance |

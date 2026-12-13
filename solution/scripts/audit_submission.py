@@ -32,9 +32,17 @@ BINARY_EXT = {".exe", ".dll", ".so", ".dylib", ".o", ".a", ".bin", ".zip", ".gz"
 REQUIRED_DOCS = ["START_HERE.md", "AGENTS.md", "solution/docs/ARCHITECTURE.md",
                  "solution/docs/TESTING_GUIDE.md", "solution/docs/PLAN.md",
                  "solution/docs/AI_USAGE.md", "solution/docs/BENCHMARKS.md",
-                 "solution/logs/conversation_log.txt", "solution/logs/terminal_logs.txt"]
+                 "solution/logs/session_raw.jsonl"]
 
 results = []
+
+
+def _is_json_object(line):
+    import json
+    try:
+        return isinstance(json.loads(line), dict)
+    except ValueError:
+        return False
 
 
 def check(name, ok, detail=""):
@@ -147,14 +155,21 @@ def audit_docs(new_files):
     missing = [f for f in new_files if f not in arch and os.path.basename(f) not in arch]
     ok &= check("ARCHITECTURE.md File Inventory covers every new file", not missing,
                 ", ".join(missing[:6]))
-    # logs must mention every phase
-    conv = open(os.path.join(ROOT, "solution", "logs", "conversation_log.txt")).read()
-    term = open(os.path.join(ROOT, "solution", "logs", "terminal_logs.txt")).read()
-    phases = ["PHASE %d" % i for i in range(5)]
-    ok &= check("conversation_log.txt covers phases 0-4",
-                all(p in conv for p in phases), ", ".join(p for p in phases if p not in conv))
-    ok &= check("terminal_logs.txt covers phases 0-4",
-                all(p in term for p in phases), ", ".join(p for p in phases if p not in term))
+    # the raw session log must be actual JSONL (one JSON object per line), not prose
+    raw_path = os.path.join(ROOT, "solution", "logs", "session_raw.jsonl")
+    with open(raw_path, encoding="utf-8") as f:
+        raw_lines = [l for l in f if l.strip()]
+    import json
+    try:
+        bad_json = sum(1 for l in raw_lines if not _is_json_object(l))
+    except Exception:
+        bad_json = len(raw_lines)
+    ok &= check("session_raw.jsonl is valid JSONL (one JSON object per line)",
+                raw_lines and bad_json == 0, "%d lines, %d invalid" % (len(raw_lines), bad_json))
+    raw_text = "".join(raw_lines)
+    phases = ["Phase %d" % i for i in range(5)]
+    ok &= check("session_raw.jsonl covers phases 0-4",
+                all(p in raw_text for p in phases), ", ".join(p for p in phases if p not in raw_text))
     return ok
 
 
