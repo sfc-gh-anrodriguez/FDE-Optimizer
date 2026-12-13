@@ -409,6 +409,67 @@ class TestPasses(unittest.TestCase):
         self.assertNotIn("CAT", out)
 
 
+class TestFilterPasses(unittest.TestCase):
+    """Pass 3: conjunct short-circuiting and filter-before-sort."""
+
+    def setUp(self):
+        self.tmp = Tmp()
+        self.data = os.path.join(EX, "data.json")
+
+    def opt(self, text):
+        pp = self.tmp.file("p.mini", text)
+        r = subprocess.run([OPT, pp, SCHEMA], capture_output=True, text=True,
+                           env=dict(os.environ, MINIVM_OPT_DEBUG="1"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        qq = self.tmp.file("q.mini", r.stdout)
+        (s1, r1), (s2, r2) = runner.run_vm(pp, self.data), runner.run_vm(qq, self.data)
+        self.assertEqual(s1, "ok", r1)
+        self.assertEqual(s2, "ok", "%s\n%s" % (r2, r.stdout))
+        self.assertIsNone(compare.compare_results(r1, r2, compare.order_specified(text)), r.stdout)
+        return r.stdout, r1["cycles"], r2["cycles"]
+
+    def test_cheap_selective_filter_runs_before_expensive_string_filter(self):
+        text = ("LOAD st, orders.o_status\nLOAD nt, orders.o_note\nLOAD q, orders.o_qty\n"
+                "UPPER u, st\nCAT c, u, nt\nEQ m1, c, 'ZZ'\nEQ m2, q, 99\nAND m, m2, m1\n"
+                "IDX i, m\nGATHER x, q, i\nOUT x\n")
+        out, before, after = self.opt(text)
+        self.assertLess(after, before * 0.5, out)
+        # the INT equality must be the first IDX-ed predicate
+        lines = [l.split()[0] for l in out.splitlines()]
+        self.assertLess(lines.index("IDX"), lines.index("CAT"), out)
+
+    def test_filter_pushed_before_sort(self):
+        text = ("LOAD id, orders.o_id\nLOAD amt, orders.o_amt\nLOAD d, orders.o_date\n"
+                "SORT p, amt DESC NL, id ASC NF\nGATHER sid, id, p\nGATHER sd, d, p\n"
+                "YEAR y, sd\nEQ m, y, 2023\nIDX w, m\nGATHER oid, sid, w\nOUT oid\n")
+        out, before, after = self.opt(text)
+        lines = [l.split()[0] for l in out.splitlines()]
+        self.assertLess(lines.index("IDX"), lines.index("SORT"), out)
+        self.assertLess(after, before, out)
+
+    def test_filter_not_pushed_when_sorted_columns_used_elsewhere(self):
+        # sd is also output, so the sorted materialisation cannot be dropped; must stay correct
+        text = ("LOAD id, orders.o_id\nLOAD amt, orders.o_amt\nLOAD d, orders.o_date\n"
+                "SORT p, amt DESC NL, id ASC NF\nGATHER sid, id, p\nGATHER sd, d, p\n"
+                "YEAR y, sd\nEQ m, y, 2023\nIDX w, m\nGATHER oid, sid, w\nSLICE k, sd, 3\n"
+                "OUT oid\n")
+        self.opt(text)
+
+    def test_topk_filter_push_keeps_prefix_semantics(self):
+        text = ("LOAD id, orders.o_id\nLOAD amt, orders.o_amt\nLOAD q, orders.o_qty\n"
+                "TOPK p, 5, amt DESC NL, id ASC NF\nGATHER sid, id, p\nGATHER sq, q, p\n"
+                "GE m, sq, 5\nIDX w, m\nGATHER oid, sid, w\nOUT oid\n")
+        self.opt(text)
+
+    def test_three_conjunct_staging_preserves_rows(self):
+        text = ("LOAD d, orders.o_date\nLOAD a, orders.o_amt\nLOAD q, orders.o_qty\n"
+                "LOAD s, orders.o_status\nYEAR y, d\nEQ m1, y, 2024\nGT m2, a, 300.00\n"
+                "UPPER u, s\nEQ m3, u, 'OPEN'\nAND x, m1, m2\nAND m, x, m3\nIDX i, m\n"
+                "GATHER o, a, i\nOUT o\n")
+        out, before, after = self.opt(text)
+        self.assertLessEqual(after, before, out)
+
+
 class TestEvaluatePasses(unittest.TestCase):
     def test_evaluate_quick(self):
         p = subprocess.run([os.path.join(ROOT, "evaluate"), OPT, "--fuzz", "100"], capture_output=True, text=True,

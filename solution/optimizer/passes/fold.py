@@ -325,11 +325,4 @@ def run(prog, schema, check):
         out.append(n)
     if not changed:
         return prog
-    # drop instructions whose results became unused
-    while True:
-        live = util.live_values(out)
-        keep = [n for n in out if n.op == "OUT" or any(v.id in live for v in n.dests)]
-        if len(keep) == len(out):
-            break
-        out = keep
-    return util.rebuild(out, schema)
+    return util.rebuild(util.sweep(out), schema)

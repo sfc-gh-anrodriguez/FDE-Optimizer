@@ -50,8 +50,8 @@ def _disarm(signal):
 
 def load_passes():
     """Pass pipeline, in order. Each: fn(prog, schema, check) -> Program."""
-    from passes import dce, fold
-    return [("dce", dce.run), ("fold", fold.run)]
+    from passes import dce, filters, fold
+    return [("dce", dce.run), ("fold", fold.run), ("filters", filters.run)]
 
 
 def compile_program(text, schema):
@@ -68,10 +68,15 @@ def optimize(text, schema):
     import ir
     orig = compile_program(text, schema)
     check_deadline()
-    # Fixed-point loop: keep the cheapest valid program seen, re-running the pipeline
-    # while it still finds improvements and the budget allows.
+    # Fixed-point loop: keep the cheapest plan seen, re-running the pipeline while it
+    # still finds improvements and the budget allows.
+    #
+    # The best plan is snapshotted as TEXT the moment it is accepted. Passes rewrite the
+    # IR in place, so holding on to a Program object would let a later pass mutate the
+    # plan we intended to keep.
     passes = load_passes()
-    best = prog = orig
+    best_text, best_cost = text, orig.est_cost
+    prog = orig
     for _ in range(MAX_ROUNDS):
         before = prog.est_cost
         for name, fn in passes:
@@ -79,11 +84,11 @@ def optimize(text, schema):
             check_deadline()
             # ties go to the newer plan: a simplification with equal estimated cost (e.g. a
             # comparison folded to FILL) is still progress and may enable later passes
-            if prog.est_cost <= best.est_cost:
-                best = prog
+            if prog.est_cost <= best_cost:
+                best_text, best_cost = ir.emit(prog), prog.est_cost
         if prog.est_cost >= before - 1e-9:
             break
-    out = ir.emit(best)
+    out = best_text
     # ---- sanity checks on what we are about to print
     new = compile_program(out, schema)
     if len(new.out.args) != len(orig.out.args):

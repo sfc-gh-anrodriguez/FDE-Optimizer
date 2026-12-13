@@ -42,5 +42,15 @@ def used_by(nodes):
     return uses
 
 
+def sweep(nodes):
+    """Drop instructions whose results are unused (fixpoint). Keeps OUT."""
+    while True:
+        live = live_values(nodes)
+        keep = [n for n in nodes if n.op == "OUT" or any(v.id in live for v in n.dests)]
+        if len(keep) == len(nodes):
+            return nodes
+        nodes = keep
+
+
 def is_elementwise(op):
     return op in syntax.ELEMENTWISE

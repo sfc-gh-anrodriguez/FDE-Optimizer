@@ -284,6 +284,41 @@ TOPK p, 1000, a DESC NL, b ASC NF
 GATHER x, a, p
 GATHER y, b, p
 OUT x, y""")
+case("topk_then_filter", """
+LOAD a, t.a
+LOAD b, t.b
+TOPK p, 3, b ASC NL, a ASC NF
+GATHER sa, a, p
+GATHER sb, b, p
+GE m, sa, 2
+IDX w, m
+GATHER x, sa, w
+GATHER y, sb, w
+OUT x, y""")
+case("topk_then_filter_then_slice", """
+LOAD a, t.a
+LOAD b, t.b
+TOPK p, 4, a DESC NL
+GATHER sa, a, p
+GATHER sb, b, p
+ISNULL z, sa
+NOT nz, z
+IDX w, nz
+GATHER x, sa, w
+SLICE k, x, 2
+OUT k""")
+case("sort_then_filter_then_topk", """
+LOAD a, t.a
+LOAD b, t.b
+SORT p, b ASC NL, a ASC NF
+GATHER sa, a, p
+GATHER sb, b, p
+GE m, sb, 3
+IDX w, m
+GATHER x, sa, w
+TOPK q, 2, x ASC NL
+GATHER o, x, q
+OUT o""")
 case("sort_then_slice", """
 LOAD a, t.a
 LOAD b, t.b
