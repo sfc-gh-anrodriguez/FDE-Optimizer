@@ -16,6 +16,7 @@ T0 = time.monotonic()
 import os  # noqa: E402
 import sys  # noqa: E402
 BUDGET = float(os.environ.get("MINIVM_OPT_BUDGET", "0.80"))  # override only for tests
+MAX_ROUNDS = 4
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -47,8 +48,10 @@ def _disarm(signal):
         signal.setitimer(signal.ITIMER_REAL, 0)
 
 
-# Optimization passes (Phase 3+). Each: fn(prog, schema, check_deadline) -> prog
-PASSES = []
+def load_passes():
+    """Pass pipeline, in order. Each: fn(prog, schema, check) -> Program."""
+    from passes import dce
+    return [("dce", dce.run)]
 
 
 def compile_program(text, schema):
@@ -65,11 +68,20 @@ def optimize(text, schema):
     import ir
     orig = compile_program(text, schema)
     check_deadline()
-    prog = orig
-    for p in PASSES:
-        prog = p(prog, schema, check_deadline)
-        check_deadline()
-    out = ir.emit(prog)
+    # Fixed-point loop: keep the cheapest valid program seen, re-running the pipeline
+    # while it still finds improvements and the budget allows.
+    passes = load_passes()
+    best = prog = orig
+    for _ in range(MAX_ROUNDS):
+        before = prog.est_cost
+        for name, fn in passes:
+            prog = fn(prog, schema, check_deadline)
+            check_deadline()
+            if prog.est_cost < best.est_cost:
+                best = prog
+        if prog.est_cost >= before - 1e-9:
+            break
+    out = ir.emit(best)
     # ---- sanity checks on what we are about to print
     new = compile_program(out, schema)
     if len(new.out.args) != len(orig.out.args):

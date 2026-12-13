@@ -22,6 +22,7 @@ import importlib.util  # noqa: E402
 import ir  # noqa: E402
 import schema as schema_mod  # noqa: E402
 import syntax  # noqa: E402
+import compare  # noqa: E402
 import runner  # noqa: E402
 
 # both solution/optimizer and solution/evaluator have a cli.py: load ours under its own name
@@ -122,7 +123,9 @@ class TestRoundTripSemantics(unittest.TestCase):
                 "HJOIN l, l, a, a\nGATHER a_1, a, l\nOUT a_1\n")
         out = ir.emit(compile_text(text, sch))
         p1, p2 = tmp.file("p1.mini", text), tmp.file("p2.mini", out)
-        self.assertEqual(runner.run_vm(p1, dp), runner.run_vm(p2, dp))
+        (s1, r1), (s2, r2) = runner.run_vm(p1, dp), runner.run_vm(p2, dp)
+        self.assertEqual((s1, s2), ("ok", "ok"))
+        self.assertIsNone(compare.compare_results(r1, r2, compare.order_specified(text)))
         self.assertNotIn("a_1, a_1", out)
 
     def test_examples_identical_results_via_optimize(self):
@@ -132,8 +135,12 @@ class TestRoundTripSemantics(unittest.TestCase):
             self.assertNotEqual(outp.stdout, open(p).read(), "expected a re-emitted program, got fallback")
             tmp = Tmp()
             q = tmp.file("o.mini", outp.stdout)
-            self.assertEqual(runner.run_vm(p, os.path.join(EX, "data.json")),
-                             runner.run_vm(q, os.path.join(EX, "data.json")), p)
+            data = os.path.join(EX, "data.json")
+            (s1, r1), (s2, r2) = runner.run_vm(p, data), runner.run_vm(q, data)
+            self.assertEqual((s1, s2), ("ok", "ok"), p)
+            ordered = compare.order_specified(open(p).read())
+            self.assertIsNone(compare.compare_results(r1, r2, ordered), p)
+            self.assertLessEqual(r2["cycles"], r1["cycles"], p)
 
 
 class TestAnalysis(unittest.TestCase):
