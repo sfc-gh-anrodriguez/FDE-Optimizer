@@ -50,8 +50,8 @@ def _disarm(signal):
 
 def load_passes():
     """Pass pipeline, in order. Each: fn(prog, schema, check) -> Program."""
-    from passes import dce
-    return [("dce", dce.run)]
+    from passes import dce, fold
+    return [("dce", dce.run), ("fold", fold.run)]
 
 
 def compile_program(text, schema):
@@ -77,7 +77,9 @@ def optimize(text, schema):
         for name, fn in passes:
             prog = fn(prog, schema, check_deadline)
             check_deadline()
-            if prog.est_cost < best.est_cost:
+            # ties go to the newer plan: a simplification with equal estimated cost (e.g. a
+            # comparison folded to FILL) is still progress and may enable later passes
+            if prog.est_cost <= best.est_cost:
                 best = prog
         if prog.est_cost >= before - 1e-9:
             break

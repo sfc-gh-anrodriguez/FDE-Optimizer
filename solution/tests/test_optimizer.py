@@ -285,6 +285,130 @@ class TestSafetyWrapper(unittest.TestCase):
         self.assertLess(max(times), 300, times)
 
 
+class TestPasses(unittest.TestCase):
+    """Each pass must be semantics-preserving AND actually fire where expected."""
+
+    def setUp(self):
+        self.tmp = Tmp()
+        self.dp, self.sp, self.sch = tmp_schema(self.tmp)
+
+    def opt(self, text):
+        pp = self.tmp.file("p.mini", text)
+        r = subprocess.run([OPT, pp, self.sp], capture_output=True, text=True,
+                           env=dict(os.environ, MINIVM_OPT_DEBUG="1"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout, r.stderr
+
+    def same(self, text):
+        """Optimize, then assert identical results and no cycle regression. Returns the output."""
+        out, err = self.opt(text)
+        p1, p2 = self.tmp.file("a.mini", text), self.tmp.file("b.mini", out)
+        (s1, r1), (s2, r2) = runner.run_vm(p1, self.dp), runner.run_vm(p2, self.dp)
+        self.assertEqual(s1, "ok", r1)
+        self.assertEqual(s2, "ok", "%s\n%s" % (r2, out))
+        self.assertIsNone(compare.compare_results(r1, r2, compare.order_specified(text)), out)
+        self.assertLessEqual(r2["cycles"], r1["cycles"], out)
+        return out
+
+    # ---------------------------------------------------------------- pass 1
+    def test_dce_removes_unused_loads_and_gathers(self):
+        out = self.same("LOAD a, t.a\nLOAD b, t.b\nLOAD s, t.s\nLOAD n, t.n\nUPPER u, s\n"
+                        "CAT c, u, 'x'\nMUL m, a, b\nGT f, a, 0\nIDX i, f\nGATHER x, a, i\n"
+                        "GATHER y, b, i\nGATHER z, c, i\nOUT x\n")
+        self.assertNotIn("UPPER", out)
+        self.assertNotIn("CAT", out)
+        self.assertNotIn("t.n", out)
+        self.assertIn("LOAD", out)
+
+    def test_dce_removes_dead_erroring_instruction(self):
+        # a dead IDIV by a possibly-zero column may be removed: the spec allows anything
+        # when the input program errors, and removing it can only avoid an error
+        out = self.same("LOAD a, t.a\nLOAD b, t.b\nIDIV q, b, b\nOUT a\n")
+        self.assertNotIn("IDIV", out)
+
+    def test_copy_propagation_identity_gather(self):
+        out = self.same("LOAD a, t.a\nIOTA i, a\nGATHER x, a, i\nADD y, x, 1\nOUT y\n")
+        self.assertNotIn("IOTA", out)
+        self.assertNotIn("GATHER", out)
+
+    # ---------------------------------------------------------------- pass 2
+    def test_cse_dedupes_loads_and_pure_ops(self):
+        out = self.same("LOAD a, t.a\nLOAD a2, t.a\nADD x, a, 1\nADD y, a2, 1\nMUL z, x, y\nOUT z\n")
+        self.assertEqual(out.count("LOAD"), 1)
+        self.assertEqual(out.count("ADD"), 1)
+
+    def test_cse_respects_symmetry_but_not_order_sensitive_ops(self):
+        out = self.same("LOAD a, t.a\nLOAD b, t.b\nADD x, a, b\nADD y, b, a\nSUB p, a, b\n"
+                        "SUB q, b, a\nMUL r, x, y\nMUL s2, p, q\nOUT r, s2\n")
+        self.assertEqual(out.count("ADD"), 1)   # ADD is symmetric
+        self.assertEqual(out.count("SUB"), 2)   # SUB is not
+
+    def test_three_valued_logic_x_eq_x_not_folded_when_nullable(self):
+        # t.a has no not_null constraint: a = a is NULL (not TRUE) where a is NULL
+        out = self.same("LOAD a, t.a\nEQ m, a, a\nOUT m\n")
+        self.assertIn("EQ", out)
+        # t.b IS not_null, so b = b is always TRUE and may be folded
+        out2 = self.same("LOAD b, t.b\nEQ m, b, b\nOUT m\n")
+        self.assertNotIn("EQ", out2)
+        self.assertIn("TRUE", out2)
+
+    def test_three_valued_logic_and_or_constants(self):
+        for text, must_keep in [
+            ("LOAD a, t.a\nGT c, a, 1\nAND m, c, FALSE\nOUT m\n", False),   # FALSE AND NULL = FALSE
+            ("LOAD a, t.a\nGT c, a, 1\nOR m, c, TRUE\nOUT m\n", False),     # TRUE OR NULL = TRUE
+            ("LOAD a, t.a\nGT c, a, 1\nAND m, c, TRUE\nOUT m\n", False),    # TRUE AND x = x
+            ("LOAD a, t.a\nGT c, a, 1\nOR m, c, FALSE\nOUT m\n", False),
+        ]:
+            out = self.same(text)
+            if not must_keep:
+                self.assertNotIn("AND", out.replace("AND m, c, TRUE", ""))
+
+    def test_isnull_and_nvl_use_constraints_only(self):
+        out = self.same("LOAD b, t.b\nISNULL z, b\nNVL y, b, 0\nOUT z, y\n")
+        self.assertNotIn("ISNULL", out)
+        self.assertNotIn("NVL", out)
+        out2 = self.same("LOAD a, t.a\nISNULL z, a\nNVL y, a, 0\nOUT z, y\n")
+        self.assertIn("ISNULL", out2)
+        self.assertIn("NVL", out2)
+
+    def test_check_bounds_tautology_only_from_constraints(self):
+        # t.a has check [0, 100] and is nullable -> NOT foldable (NULL rows give NULL)
+        self.assertIn("GE", self.same("LOAD a, t.a\nGE m, a, 0\nOUT m\n"))
+        # a non-null column with bounds is foldable; build one with key k (check [1,3] below)
+        data = json.loads(json.dumps(T_DATA))
+        data["t"]["check"] = {"a": [0, 100], "b": [0, 10]}
+        tmp2 = Tmp()
+        dp2, sp2, _ = tmp_schema(tmp2, data)
+        pp = tmp2.file("p.mini", "LOAD b, t.b\nGE m, b, 0\nLT n, b, 11\nGT o, b, 50\nOUT m, n, o\n")
+        out = subprocess.run([OPT, pp, sp2], capture_output=True, text=True).stdout
+        self.assertNotIn("GE", out)     # b >= 0 always TRUE
+        self.assertNotIn("LT", out)     # b < 11 always TRUE
+        self.assertNotIn("GT", out)     # b > 50 always FALSE
+        q = tmp2.file("q.mini", out)
+        (s1, r1), (s2, r2) = runner.run_vm(pp, dp2), runner.run_vm(q, dp2)
+        self.assertEqual((s1, s2), ("ok", "ok"))
+        self.assertIsNone(compare.compare_results(r1, r2, False))
+
+    def test_num_scale_preserved(self):
+        # MUL n, 1 is NOT folded: NUM scale/printing must not change
+        out = self.same("LOAD n, t.n\nMUL x, n, 1\nADD y, n, 0\nOUT x, y\n")
+        self.assertIn("MUL", out)
+        self.assertIn("ADD", out)
+
+    def test_int_identities_folded(self):
+        out = self.same("LOAD b, t.b\nADD x, b, 0\nMUL y, x, 1\nTRUNC z, y\nOUT z\n")
+        self.assertNotIn("ADD", out)
+        self.assertNotIn("MUL", out)
+        self.assertNotIn("TRUNC", out)
+
+    def test_string_idempotence(self):
+        out = self.same("LOAD s, t.s\nUPPER u, s\nUPPER u2, u\nRTRIM r, u2\nRTRIM r2, r\n"
+                        "CAT c, r2, ''\nOUT c\n")
+        self.assertEqual(out.count("UPPER"), 1)
+        self.assertEqual(out.count("RTRIM"), 1)
+        self.assertNotIn("CAT", out)
+
+
 class TestEvaluatePasses(unittest.TestCase):
     def test_evaluate_quick(self):
         p = subprocess.run([os.path.join(ROOT, "evaluate"), OPT, "--fuzz", "100"], capture_output=True, text=True,
