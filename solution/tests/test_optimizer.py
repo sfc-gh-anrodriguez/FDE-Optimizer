@@ -470,6 +470,55 @@ class TestFilterPasses(unittest.TestCase):
         self.assertLessEqual(after, before, out)
 
 
+class TestLateMaterialization(unittest.TestCase):
+    """Pass 4: gather-chain fusion and projection pruning."""
+
+    def setUp(self):
+        self.tmp = Tmp()
+        self.data = os.path.join(EX, "data.json")
+
+    def opt(self, text):
+        pp = self.tmp.file("p.mini", text)
+        r = subprocess.run([OPT, pp, SCHEMA], capture_output=True, text=True,
+                           env=dict(os.environ, MINIVM_OPT_DEBUG="1"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        qq = self.tmp.file("q.mini", r.stdout)
+        (s1, r1), (s2, r2) = runner.run_vm(pp, self.data), runner.run_vm(qq, self.data)
+        self.assertEqual(s1, "ok", r1)
+        self.assertEqual(s2, "ok", "%s\n%s" % (r2, r.stdout))
+        self.assertIsNone(compare.compare_results(r1, r2, compare.order_specified(text)), r.stdout)
+        return r.stdout, r1["cycles"], r2["cycles"]
+
+    def test_two_level_gather_chain_composed(self):
+        text = ("LOAD id, orders.o_id\nLOAD amt, orders.o_amt\nLOAD st, orders.o_status\n"
+                "LOAD q, orders.o_qty\nGT m, amt, 100.00\nIDX i, m\n"
+                "GATHER a1, id, i\nGATHER a2, amt, i\nGATHER a3, st, i\nGATHER a4, q, i\n"
+                "GE m2, a4, 3\nIDX j, m2\nGATHER b1, a1, j\nGATHER b2, a2, j\n"
+                "GATHER b3, a3, j\nOUT b1, b2, b3\n")
+        out, before, after = self.opt(text)
+        self.assertLess(after, before, out)
+        # the four wide first-level gathers must be gone, replaced by composed positions
+        self.assertLessEqual(out.count("GATHER"), 6, out)
+
+    def test_join_chain_columns_materialised_once(self):
+        text = ("LOAD lo, lines.l_order\nLOAD lq, lines.l_qty\nLOAD lp, lines.l_price\n"
+                "LOAD oi, orders.o_id\nLOAD od, orders.o_date\nHJOIN li, ri, lo, oi\n"
+                "GATHER j1, lo, li\nGATHER j2, lq, li\nGATHER j3, lp, li\n"
+                "GATHER j4, oi, ri\nGATHER j5, od, ri\nSORT p, j1 ASC NF\n"
+                "GATHER k1, j1, p\nGATHER k2, j2, p\nGATHER k3, j3, p\nGATHER k5, j5, p\n"
+                "OUT k1, k2, k3, k5\n")
+        out, before, after = self.opt(text)
+        self.assertLess(after, before, out)
+
+    def test_unused_columns_never_gathered(self):
+        text = ("LOAD id, orders.o_id\nLOAD nt, orders.o_note\nLOAD st, orders.o_status\n"
+                "GT m, id, 0\nIDX i, m\nGATHER a, id, i\nGATHER b, nt, i\nGATHER c, st, i\n"
+                "OUT a\n")
+        out, _, _ = self.opt(text)
+        self.assertNotIn("o_note", out)
+        self.assertNotIn("o_status", out)
+
+
 class TestEvaluatePasses(unittest.TestCase):
     def test_evaluate_quick(self):
         p = subprocess.run([os.path.join(ROOT, "evaluate"), OPT, "--fuzz", "100"], capture_output=True, text=True,
