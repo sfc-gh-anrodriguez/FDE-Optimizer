@@ -327,3 +327,311 @@ a mismatch would be listed under Problems below.
 ## Problems
 
 None: every optimized program matched its original.
+
+
+================================================================================
+PHASE 4 terminal log   [2026-12-12 18:51:14 CST]
+================================================================================
+$ time ./evaluate ./optimize
+evaluate: 706 cases (704 effective), 3192 optimized-vs-original runs, 29.1s
+evaluate: cycles original=2341458 optimized=1549049 (33.8% fewer); 0 runs where optimized cost more; 0 stats-source datasets rejected by VM
+evaluate: no defects found          rc=0   (29.258s total, limit 120s)
+
+$ python3 solution/scripts/stress.py     (first run: the 20k generator capped itself at 8843 instructions)
+  -> raised the stage cap and added a forced-deadline check
+$ python3 solution/scripts/stress.py
+case                     instrs  median ms     max ms  result
+and_tree_1k                1004        124        126  rewritten
+and_tree_4k                4004        237        239  rewritten
+deep_join_chain_39          193         77         93  rewritten
+gather_chain_1k            1001         81         83  rewritten
+gather_chain_20k          19991        309        310  rewritten
+gather_chain_5k            5001        134        140  rewritten
+many_sorts_300             1204        148        151  rewritten
+string_pipeline_2k         2065        122        123  rewritten
+wide_group_40                83         67         82  rewritten
+
+runs=27  median=124 ms  p95=309 ms  p99=310 ms  max=310 ms  (limit 1000 ms)
+deadline path (MINIVM_OPT_BUDGET=0.05 on 19991 instructions): 124 ms, original printed verbatim
+all cases under the 1 s limit
+
+$ python3 solution/scripts/quick.py      (numbers used in the docs)
+q0001 13766->10721 -22.1% (89->47 lines) | q0002 3617->3529 -2.4% | q0003 8562->7842 -8.4%
+q0004 18442->8066 -56.3% (121->67)       | q0005 5518->4375 -20.7% | q0006 6338->6100 -3.8%
+q0007 2596->1987 -23.5%                  | q0008 1524->1249 -18.0% | TOTAL 60363->43869 -27.3%
+
+$ bin/minivm examples/programs/q0004.mini examples/data.json   -> {"ncols":2,"rows":[[null,0]],"cycles":18442}
+$ bin/minivm /tmp/q.mini examples/data.json                    -> {"ncols":2,"rows":[[null,0]],"cycles":8066}
+  (TESTING_GUIDE had an unverified q0004 output and a stale line count; both corrected against this run)
+
+$ python3 -m unittest solution.tests.test_optimizer solution.tests.test_evaluator
+Ran 56 tests in 68.863s   OK (skipped=1)
+
+$ python3 - (link/anchor check on START_HERE.md and ARCHITECTURE.md)
+broken links: none ; anchors: all resolve ; [verify] placeholders remaining: 0
+
+$ python3 solution/scripts/audit_submission.py     (before the Phase 4 commit)
+29 checks, 26 passed, 3 failed
+  FAIL conversation_log.txt covers phases 0-4   PHASE 4      (expected: this log not yet written)
+  FAIL terminal_logs.txt covers phases 0-4      PHASE 4      (expected)
+  FAIL working tree is clean                    4 uncommitted change(s)   (expected)
+
+$ python3 solution/scripts/audit_submission.py     (full output, after writing the logs)
+Submission audit: /Users/angelrodriguez/Desktop/DEV/FDE-Assesment-Optimizer/take-home-assessment/minivm-takehome
+
+-- binaries
+PASS working tree: no binary-extension files tracked      
+PASS working tree: nothing under bin/ tracked             
+PASS working tree: no tracked file has binary content     
+PASS git history: no binary file ever committed           
+PASS git history: no blob with binary content             
+
+-- wrappers
+PASS ./optimize is executable (+x)                        
+PASS ./optimize delegates into solution/                  
+PASS ./evaluate is executable (+x)                        
+PASS ./evaluate delegates into solution/                  
+PASS ./optimize runs from the repo root                   exit 0, 1141 bytes out
+PASS ./evaluate runs from the repo root and exits 0       evaluate: no defects found
+
+-- starter files vs our files
+PASS starter docs/ and examples/ untouched since baseline 
+PASS repo root holds only the allowed files               
+PASS every new file lives under solution/                 
+
+-- required documents and logs
+PASS START_HERE.md exists and is non-trivial              9139 bytes
+PASS AGENTS.md exists and is non-trivial                  1808 bytes
+PASS solution/docs/ARCHITECTURE.md exists and is non-trivial 50896 bytes
+PASS solution/docs/TESTING_GUIDE.md exists and is non-trivial 18405 bytes
+PASS solution/docs/PLAN.md exists and is non-trivial      14028 bytes
+PASS solution/docs/AI_USAGE.md exists and is non-trivial  9441 bytes
+PASS solution/docs/BENCHMARKS.md exists and is non-trivial 2144 bytes
+PASS solution/logs/conversation_log.txt exists and is non-trivial 11756 bytes
+PASS solution/logs/terminal_logs.txt exists and is non-trivial 20485 bytes
+PASS ARCHITECTURE.md File Inventory covers every new file 
+FAIL conversation_log.txt covers phases 0-4               PHASE 4
+FAIL terminal_logs.txt covers phases 0-4                  PHASE 4
+
+-- git state
+PASS git remote origin is the expected repository         origin	https://github.com/sfc-gh-anrodriguez/FDE-Optimizer.git (fetch)
+PASS current branch is main                               main
+FAIL working tree is clean                                7 uncommitted change(s)
+
+29 checks, 26 passed, 3 failed
+
+-- git status
+## main
+ M START_HERE.md
+ M solution/docs/ARCHITECTURE.md
+ M solution/docs/TESTING_GUIDE.md
+?? solution/docs/AI_USAGE.md
+?? solution/docs/PLAN.md
+?? solution/scripts/audit_submission.py
+?? solution/scripts/stress.py
+
+-- git log --oneline
+3a99d37 docs(benchmarks): add benchmark script and Phase 3 results
+e5b4968 feat(optimize): pass 5 - join kind, SORT+SLICE to TOPK, redundant SORT removal
+e0a5742 feat(optimize): pass 4 - late materialization via gather-chain fusion
+c413ddc feat(optimize): pass 3 - filter staging, cost-ordered conjuncts and filter-before-SORT
+0f2193e feat(optimize): pass 2 - constant folding, algebraic simplification and CSE/GVN
+690bb97 feat(optimize): pass 1 - DCE, copy propagation and unused LOAD removal
+44b4c15 feat(optimize): core infrastructure - strict parser, SSA IR, analysis, cost model, safety wrapper
+487e041 feat(evaluate): differential tester for MiniVM optimizers with self-verification
+e9cf79d docs: add AGENTS.md, START_HERE.md, ARCHITECTURE.md and phase 0 logs
+94024a8 chore: initial baseline of MiniVM take-home starter files (excluding binaries)
+
+-- new files tracked (36)
+   AGENTS.md
+   START_HERE.md
+   solution/__init__.py
+   solution/docs/ARCHITECTURE.md
+   solution/docs/BENCHMARKS.md
+   solution/docs/TESTING_GUIDE.md
+   solution/evaluator/cli.py
+   solution/evaluator/compare.py
+   solution/evaluator/corpus.py
+   solution/evaluator/datagen.py
+   solution/evaluator/mini.py
+   solution/evaluator/proggen.py
+   solution/evaluator/runner.py
+   solution/logs/conversation_log.txt
+   solution/logs/terminal_logs.txt
+   solution/optimizer/analysis.py
+   solution/optimizer/cli.py
+   solution/optimizer/cost.py
+   solution/optimizer/ir.py
+   solution/optimizer/passes/__init__.py
+   solution/optimizer/passes/dce.py
+   solution/optimizer/passes/filters.py
+   solution/optimizer/passes/fold.py
+   solution/optimizer/passes/latemat.py
+   solution/optimizer/passes/plans.py
+   solution/optimizer/passes/relocate.py
+   solution/optimizer/passes/util.py
+   solution/optimizer/schema.py
+   solution/optimizer/syntax.py
+   solution/scripts/benchmark.py
+   solution/scripts/check_infra.py
+   solution/scripts/quick.py
+   solution/tests/__init__.py
+   solution/tests/mutants/mutants.py
+   solution/tests/test_evaluator.py
+   solution/tests/test_optimizer.py
+
+AUDIT FAILED: conversation_log.txt covers phases 0-4, terminal_logs.txt covers phases 0-4, working tree is clean
+
+
+================================================================================
+PHASE 4 terminal log   [2026-12-12 18:51:28 CST]
+================================================================================
+$ time ./evaluate ./optimize
+evaluate: 706 cases (704 effective), 3192 optimized-vs-original runs, 29.1s
+evaluate: cycles original=2341458 optimized=1549049 (33.8% fewer); 0 runs where optimized cost more; 0 stats-source datasets rejected by VM
+evaluate: no defects found          rc=0   (29.258s total, limit 120s)
+
+$ python3 solution/scripts/stress.py     (first run: the 20k generator capped itself at 8843 instructions)
+  -> raised the stage cap and added a forced-deadline check
+$ python3 solution/scripts/stress.py
+case                     instrs  median ms     max ms  result
+and_tree_1k                1004        124        126  rewritten
+and_tree_4k                4004        237        239  rewritten
+deep_join_chain_39          193         77         93  rewritten
+gather_chain_1k            1001         81         83  rewritten
+gather_chain_20k          19991        309        310  rewritten
+gather_chain_5k            5001        134        140  rewritten
+many_sorts_300             1204        148        151  rewritten
+string_pipeline_2k         2065        122        123  rewritten
+wide_group_40                83         67         82  rewritten
+
+runs=27  median=124 ms  p95=309 ms  p99=310 ms  max=310 ms  (limit 1000 ms)
+deadline path (MINIVM_OPT_BUDGET=0.05 on 19991 instructions): 124 ms, original printed verbatim
+all cases under the 1 s limit
+
+$ python3 solution/scripts/quick.py      (numbers used in the docs)
+q0001 13766->10721 -22.1% (89->47 lines) | q0002 3617->3529 -2.4% | q0003 8562->7842 -8.4%
+q0004 18442->8066 -56.3% (121->67)       | q0005 5518->4375 -20.7% | q0006 6338->6100 -3.8%
+q0007 2596->1987 -23.5%                  | q0008 1524->1249 -18.0% | TOTAL 60363->43869 -27.3%
+
+$ bin/minivm examples/programs/q0004.mini examples/data.json   -> {"ncols":2,"rows":[[null,0]],"cycles":18442}
+$ bin/minivm /tmp/q.mini examples/data.json                    -> {"ncols":2,"rows":[[null,0]],"cycles":8066}
+  (TESTING_GUIDE had an unverified q0004 output and a stale line count; both corrected against this run)
+
+$ python3 -m unittest solution.tests.test_optimizer solution.tests.test_evaluator
+Ran 56 tests in 68.863s   OK (skipped=1)
+
+$ python3 - (link/anchor check on START_HERE.md and ARCHITECTURE.md)
+broken links: none ; anchors: all resolve ; [verify] placeholders remaining: 0
+
+$ python3 solution/scripts/audit_submission.py     (before the Phase 4 commit)
+29 checks, 26 passed, 3 failed
+  FAIL conversation_log.txt covers phases 0-4   PHASE 4      (expected: this log not yet written)
+  FAIL terminal_logs.txt covers phases 0-4      PHASE 4      (expected)
+  FAIL working tree is clean                    4 uncommitted change(s)   (expected)
+
+$ python3 solution/scripts/audit_submission.py     (full output, after writing the logs)
+Submission audit: /Users/angelrodriguez/Desktop/DEV/FDE-Assesment-Optimizer/take-home-assessment/minivm-takehome
+
+-- binaries
+PASS working tree: no binary-extension files tracked      
+PASS working tree: nothing under bin/ tracked             
+PASS working tree: no tracked file has binary content     
+PASS git history: no binary file ever committed           
+PASS git history: no blob with binary content             
+
+-- wrappers
+PASS ./optimize is executable (+x)                        
+PASS ./optimize delegates into solution/                  
+PASS ./evaluate is executable (+x)                        
+PASS ./evaluate delegates into solution/                  
+PASS ./optimize runs from the repo root                   exit 0, 1141 bytes out
+PASS ./evaluate runs from the repo root and exits 0       evaluate: no defects found
+
+-- starter files vs our files
+PASS starter docs/ and examples/ untouched since baseline 
+PASS repo root holds only the allowed files               
+PASS every new file lives under solution/                 
+
+-- required documents and logs
+PASS START_HERE.md exists and is non-trivial              9139 bytes
+PASS AGENTS.md exists and is non-trivial                  1808 bytes
+PASS solution/docs/ARCHITECTURE.md exists and is non-trivial 50896 bytes
+PASS solution/docs/TESTING_GUIDE.md exists and is non-trivial 18405 bytes
+PASS solution/docs/PLAN.md exists and is non-trivial      14028 bytes
+PASS solution/docs/AI_USAGE.md exists and is non-trivial  9441 bytes
+PASS solution/docs/BENCHMARKS.md exists and is non-trivial 2144 bytes
+PASS solution/logs/conversation_log.txt exists and is non-trivial 11756 bytes
+PASS solution/logs/terminal_logs.txt exists and is non-trivial 20485 bytes
+PASS ARCHITECTURE.md File Inventory covers every new file 
+FAIL conversation_log.txt covers phases 0-4               PHASE 4
+FAIL terminal_logs.txt covers phases 0-4                  PHASE 4
+
+-- git state
+PASS git remote origin is the expected repository         origin	https://github.com/sfc-gh-anrodriguez/FDE-Optimizer.git (fetch)
+PASS current branch is main                               main
+FAIL working tree is clean                                7 uncommitted change(s)
+
+29 checks, 26 passed, 3 failed
+
+-- git status
+## main
+ M START_HERE.md
+ M solution/docs/ARCHITECTURE.md
+ M solution/docs/TESTING_GUIDE.md
+?? solution/docs/AI_USAGE.md
+?? solution/docs/PLAN.md
+?? solution/scripts/audit_submission.py
+?? solution/scripts/stress.py
+
+-- git log --oneline
+3a99d37 docs(benchmarks): add benchmark script and Phase 3 results
+e5b4968 feat(optimize): pass 5 - join kind, SORT+SLICE to TOPK, redundant SORT removal
+e0a5742 feat(optimize): pass 4 - late materialization via gather-chain fusion
+c413ddc feat(optimize): pass 3 - filter staging, cost-ordered conjuncts and filter-before-SORT
+0f2193e feat(optimize): pass 2 - constant folding, algebraic simplification and CSE/GVN
+690bb97 feat(optimize): pass 1 - DCE, copy propagation and unused LOAD removal
+44b4c15 feat(optimize): core infrastructure - strict parser, SSA IR, analysis, cost model, safety wrapper
+487e041 feat(evaluate): differential tester for MiniVM optimizers with self-verification
+e9cf79d docs: add AGENTS.md, START_HERE.md, ARCHITECTURE.md and phase 0 logs
+94024a8 chore: initial baseline of MiniVM take-home starter files (excluding binaries)
+
+-- new files tracked (36)
+   AGENTS.md
+   START_HERE.md
+   solution/__init__.py
+   solution/docs/ARCHITECTURE.md
+   solution/docs/BENCHMARKS.md
+   solution/docs/TESTING_GUIDE.md
+   solution/evaluator/cli.py
+   solution/evaluator/compare.py
+   solution/evaluator/corpus.py
+   solution/evaluator/datagen.py
+   solution/evaluator/mini.py
+   solution/evaluator/proggen.py
+   solution/evaluator/runner.py
+   solution/logs/conversation_log.txt
+   solution/logs/terminal_logs.txt
+   solution/optimizer/analysis.py
+   solution/optimizer/cli.py
+   solution/optimizer/cost.py
+   solution/optimizer/ir.py
+   solution/optimizer/passes/__init__.py
+   solution/optimizer/passes/dce.py
+   solution/optimizer/passes/filters.py
+   solution/optimizer/passes/fold.py
+   solution/optimizer/passes/latemat.py
+   solution/optimizer/passes/plans.py
+   solution/optimizer/passes/relocate.py
+   solution/optimizer/passes/util.py
+   solution/optimizer/schema.py
+   solution/optimizer/syntax.py
+   solution/scripts/benchmark.py
+   solution/scripts/check_infra.py
+   solution/scripts/quick.py
+   solution/tests/__init__.py
+   solution/tests/mutants/mutants.py
+   solution/tests/test_evaluator.py
+   solution/tests/test_optimizer.py
+
+AUDIT FAILED: conversation_log.txt covers phases 0-4, terminal_logs.txt covers phases 0-4, working tree is clean

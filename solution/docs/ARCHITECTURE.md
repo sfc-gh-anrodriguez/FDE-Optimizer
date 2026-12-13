@@ -1,6 +1,45 @@
 # MiniVM Optimizer and Evaluator: Architecture
 
-Source of truth for the VM semantics is `docs/` (starter bundle). This document condenses it for implementers and states the architecture of `./optimize` and `./evaluate`. Items marked **[verify]** are not pinned down by the docs and must be confirmed empirically against `bin/minivm` before any pass relies on them.
+Source of truth for the VM semantics is `docs/` (starter bundle). This document condenses it
+for implementers and states the architecture of `./optimize` and `./evaluate`.
+
+**How to read this document.** Sections 1-3 are the semantics the whole design rests on
+(opcodes, costs, and the order-preservation rule). Sections 4 and 5 give the *design intent*
+written in Phase 0, each followed by an **"As implemented"** subsection describing what was
+actually built and measured: [4.1](#41-as-implemented-phase-1) for the evaluator,
+[5.1](#51-as-implemented-phase-2-infrastructure-no-rewrite-passes-yet) for the optimizer's
+infrastructure and [5.2](#52-passes-as-implemented-phase-3) for the rewrite passes. Where the
+design and the implementation differ, the "As implemented" text wins and says why. Section 6 is
+the complete file inventory, section 8 records what was verified empirically against
+`bin/minivm`.
+
+## System overview
+
+```text
+                       ./optimize                                  ./evaluate
+                 (solution/optimizer/)                       (solution/evaluator/)
+
+  program.mini ->  syntax.py   strict parser                corpus.py    handcrafted cases
+  schema.json  ->  ir.py       SSA/DAG IR + printer         datagen.py   constraint-respecting
+                   schema.py   constraints | stats                       data + schema fuzzer
+                   analysis.py types, NULLs, row spaces,    proggen.py   typed program fuzzer
+                               error-safety, order need             |
+                   cost.py     cycles.md estimator (stats)          v
+                        |                                    program + N datasets
+                        v                                           |
+                   passes/  dce -> fold -> filters ->               |  OPTIMIZER prog schema
+                            latemat -> plans                        v
+                            (fixed-point, keeps cheapest)    runner.py   bin/minivm x2
+                        |                                           |
+                        v                                           v
+                   cli.py   0.80 s budget, re-check,         compare.py  ordered vs multiset,
+                            fallback to original                         1e-6 NUM tolerance
+                        |                                           |
+                        v                                           v
+                   optimized program (stdout)                cli.py  process pool, 105 s
+                                                                     budget, verdicts,
+                                                                     exit 0 / 1 / 2
+```
 
 ## 1. Execution model
 
@@ -75,7 +114,7 @@ Note: `AND`/`OR` evaluate both operands over every row, so there is no short-cir
 | `LOAD d,t.c` | stored column; `''` is not NULL | unknown table/column | 1 per value |
 | `FILL d,lit,s` | literal repeated `len(s)` times | `lit` not a literal | 1 per value |
 | `IOTA d,s` | positions `0..len(s)-1` | | 1 per value |
-| `IDX d,s` | ascending positions where BOOL `s` is TRUE (FALSE and NULL dropped) | non-BOOL **[verify]** | 1 per **input** value |
+| `IDX d,s` | ascending positions where BOOL `s` is TRUE (FALSE and NULL dropped) | non-BOOL (verified in section 8) | 1 per **input** value |
 | `GATHER d,s,i` | `d[k] = s[i[k]]`, length of `i` | index not INT or out of range | 1 per value produced |
 | `SLICE d,s,n` | first `n` values (`n` a literal) | | 1 per value produced |
 | `OUT s,...` | the result; all columns the same length | not last, or more than one `OUT` | 0 beyond base 4 |
@@ -135,6 +174,9 @@ Corollaries for the optimizer:
 - Cell comparison: INT (JSON integer) exact; NUM and INT/NUM mixes within 1e-6 relative using exact `Decimal` (`"1.0"` equals `"1.00"`); STR/DATE/BOOL/NULL exact; `ncols` and row counts equal. Digit-only strings are ambiguous (an INT beyond int64 prints as a string, as does an integral NUM), so they get the NUM tolerance rather than risking a false positive. Strings with leading zeros (`"007"`) are always compared exactly.
 
 ## 4. Architecture of `./evaluate`
+
+> **Design intent (Phase 0).** What was actually built, and the two components deferred, are
+> in [4.1](#41-as-implemented-phase-1).
 
 Contract: `./evaluate OPTIMIZER` where `OPTIMIZER program.mini schema.json` prints a program. Exit 0 = no defects, 1 = at least one defect, 2 = usage/environment error. Hard budget 2 minutes (no new cases after 105 s, hard stop at 117 s). Uses `bin/minivm`. Language: Python 3 standard library only.
 
@@ -201,6 +243,11 @@ Code: `solution/evaluator/`, entry point `cli.py`, wrapper `./evaluate`. Python 
 - **Corpus** (`corpus.py`): about 95 handcrafted cases covering every opcode, plus the 8 starter examples. The suite test asserts that every case is effective and that every opcode is covered. Categories: stats vs constraints (max/min/nulls/distinct/sortedness/common values), three-valued logic, sorting and ties, grouping (NULL keys, `1` vs `1.00`, empty `GALL`), arithmetic (128-bit, `WRAP`, guarded division, rounding), strings (`ß`, trailing spaces, multi-byte `LEFT`), dates (including 0001-01-01 and 9999-12-31), column ops, joins, and `p`/`c` key/refs/check/sorted cases.
 
 ## 5. Architecture of `./optimize`
+
+> **Design intent (Phase 0).** This section is the plan as written before implementation.
+> Items 6.3-6.6 below list passes by intended ROI; the subset actually built, with legality
+> arguments and measured effect, is in [5.2](#52-passes-as-implemented-phase-3), and the
+> rewrites deliberately **not** built are named at the end of that section.
 
 Contract: `./optimize program.mini schema.json` prints an optimized program on stdout, exits 0, and finishes in under 1 second. If anything goes wrong (parse error, unknown construct, internal error, deadline) it prints the **original program unchanged**. Language: Python 3 standard library only.
 
@@ -397,10 +444,10 @@ solution/
 | `solution/evaluator/corpus.py` | new (Phase 1) | Handcrafted adversarial cases and the starter example programs |
 | `solution/tests/test_evaluator.py` | new (Phase 1) | Self-verification: valid optimizers pass, 21 buggy optimizers caught, corpus effectiveness and opcode coverage, comparator and order-analysis unit tests |
 | `solution/tests/mutants/mutants.py` | new (Phase 1) | Mock optimizers: 3 valid (identity, reorder when order is unspecified, DCE+rename) and 21 buggy |
-| `solution/docs/PLAN.md` | planned | Written plan for "a few days and unlimited compute" |
-| `solution/docs/AI_USAGE.md` | planned | Models used and token/spend estimate |
+| `solution/docs/PLAN.md` | new (Phase 4) | Written plan: SMT-verified rewrites, Cascades/e-graph search, correlated estimation, coverage-guided fuzzing, portfolio + CI |
+| `solution/docs/AI_USAGE.md` | new (Phase 4) | AI models and spend (`[TODO]` placeholders for manual entry), workflow, key decisions per phase, what each verification mechanism caught |
 | `solution/docs/BENCHMARKS.md` | new (Phase 3) | Generated benchmark report: cycles before/after per suite and program, latency percentiles |
-| `solution/evaluator/minimize.py` | planned | Delta-debugging of failures |
+| `solution/evaluator/minimize.py` | not implemented | Delta-debugging of failures; deliberately deferred, see `PLAN.md` section 4 |
 | `solution/optimizer/cli.py` | new (Phase 2) | Entry point: 0.80 s budget (cooperative plus SIGALRM), pipeline, sanity checks, verbatim fallback, `--report` |
 | `solution/optimizer/syntax.py` | new (Phase 2) | Strict parser: opcode signature table, literal rules, exact literal text |
 | `solution/optimizer/ir.py` | new (Phase 2) | SSA/DAG IR (Value/Node/Program), builder, collision-free naming, pretty-printer |
@@ -418,7 +465,8 @@ solution/
 | `solution/scripts/check_infra.py` | new (Phase 2) | Round-trip/fallback rate, latency percentiles, estimate-vs-actual over examples and N fuzz programs |
 | `solution/scripts/benchmark.py` | new (Phase 3) | Benchmarks examples, 10 synthetic query shapes and N fuzz programs (optimized on one dataset's stats, measured on another); writes BENCHMARKS.md |
 | `solution/scripts/quick.py` | new (Phase 3) | Fast per-example before/after cycles with equivalence check |
-| `solution/scripts/audit.py` | planned | Pre-submission audit: no binaries, wrappers run, time limits, logs present |
+| `solution/scripts/stress.py` | new (Phase 4) | Latency stress test: 9 worst-case program shapes up to 19,991 instructions over a 40x40 synthetic schema, plus the forced-deadline fallback path |
+| `solution/scripts/audit_submission.py` | new (Phase 4) | Strict pre-push audit: 29 checks over binaries (working tree and full history, by extension and content sniff), wrapper permissions and execution, starter files untouched, new files confined to `solution/`, required docs and logs, inventory completeness, git remote/branch/cleanliness |
 
 ## 7. Verification that `bin/minivm` runs locally
 
