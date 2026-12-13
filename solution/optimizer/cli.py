@@ -50,11 +50,11 @@ def _disarm(signal):
 
 def load_passes():
     """Pass pipeline, in order. Each: fn(prog, schema, check) -> Program."""
-    from passes import dce, filters, fold, latemat
+    from passes import dce, filters, fold, latemat, plans
     # filters before latemat: pushing a filter before a SORT needs the un-composed
     # gather shape, which latemat rewrites away
     return [("dce", dce.run), ("fold", fold.run), ("filters", filters.run),
-            ("latemat", latemat.run)]
+            ("latemat", latemat.run), ("plans", plans.run)]
 
 
 def compile_program(text, schema):

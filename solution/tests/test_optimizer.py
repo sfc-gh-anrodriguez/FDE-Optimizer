@@ -519,6 +519,72 @@ class TestLateMaterialization(unittest.TestCase):
         self.assertNotIn("o_status", out)
 
 
+class TestPlanPasses(unittest.TestCase):
+    """Pass 5: join kind, SORT+SLICE -> TOPK, redundant SORT from the `sorted` constraint."""
+
+    def setUp(self):
+        self.tmp = Tmp()
+        self.data = os.path.join(EX, "data.json")
+
+    def opt(self, text):
+        pp = self.tmp.file("p.mini", text)
+        r = subprocess.run([OPT, pp, SCHEMA], capture_output=True, text=True,
+                           env=dict(os.environ, MINIVM_OPT_DEBUG="1"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        qq = self.tmp.file("q.mini", r.stdout)
+        (s1, r1), (s2, r2) = runner.run_vm(pp, self.data), runner.run_vm(qq, self.data)
+        self.assertEqual(s1, "ok", r1)
+        self.assertEqual(s2, "ok", "%s\n%s" % (r2, r.stdout))
+        self.assertIsNone(compare.compare_results(r1, r2, compare.order_specified(text)), r.stdout)
+        return r.stdout, r1["cycles"], r2["cycles"]
+
+    def test_sort_slice_becomes_topk(self):
+        out, before, after = self.opt("LOAD a, orders.o_amt\nLOAD i, orders.o_id\n"
+                                      "SORT p, a DESC NL, i ASC NF\nSLICE q, p, 3\n"
+                                      "GATHER x, i, q\nOUT x\n")
+        self.assertIn("TOPK", out)
+        self.assertNotIn("SORT", out)
+        self.assertLess(after, before, out)
+
+    def test_sort_kept_when_full_order_used(self):
+        # the full sort order is also needed for a second output column, so the SORT
+        # cannot be reduced to a TOPK (both OUT columns must stay the same length)
+        out, _, _ = self.opt("LOAD a, orders.o_amt\nLOAD i, orders.o_id\n"
+                             "SORT p, a DESC NL, i ASC NF\nSLICE q, p, 3\n"
+                             "GATHER x, i, q\nGATHER y, i, p\nSLICE y2, y, 3\n"
+                             "OUT x, y2\n")
+        self.assertIn("SORT", out)
+
+    def test_redundant_sort_removed_via_sorted_constraint(self):
+        # lines declares sorted: [l_order, l_no]
+        out, before, after = self.opt("LOAD o, lines.l_order\nLOAD n, lines.l_no\n"
+                                      "LOAD q, lines.l_qty\nSORT p, o ASC NF, n ASC NF\n"
+                                      "GATHER x, q, p\nOUT x\n")
+        self.assertNotIn("SORT", out)
+        self.assertLess(after, before, out)
+
+    def test_sort_not_removed_for_desc_or_non_prefix_keys(self):
+        self.assertIn("SORT", self.opt("LOAD o, lines.l_order\nLOAD q, lines.l_qty\n"
+                                       "SORT p, o DESC NF\nGATHER x, q, p\nOUT x\n")[0])
+        # l_no alone is not a prefix of (l_order, l_no)
+        self.assertIn("SORT", self.opt("LOAD n, lines.l_no\nLOAD q, lines.l_qty\n"
+                                       "SORT p, n ASC NF\nGATHER x, q, p\nOUT x\n")[0])
+        # NL (nulls last) is not the order the constraint describes
+        self.assertIn("SORT", self.opt("LOAD o, lines.l_order\nLOAD q, lines.l_qty\n"
+                                       "SORT p, o ASC NL\nGATHER x, q, p\nOUT x\n")[0])
+
+    def test_nljoin_switched_to_hjoin_never_the_reverse(self):
+        big = ("LOAD lo, lines.l_order\nLOAD oi, orders.o_id\nLOAD q, lines.l_qty\n"
+               "NLJOIN li, ri, lo, oi\nGATHER x, q, li\nOUT x\n")
+        out, before, after = self.opt(big)
+        self.assertIn("HJOIN", out)
+        self.assertLess(after, before, out)
+        # an HJOIN is never turned into a quadratic NLJOIN, even on a tiny table
+        tiny = ("LOAD rc, regions.r_code\nLOAD sr, suppliers.s_region\nLOAD sn, suppliers.s_name\n"
+                "HJOIN li, ri, rc, sr\nGATHER x, sn, ri\nOUT x\n")
+        self.assertNotIn("NLJOIN", self.opt(tiny)[0])
+
+
 class TestEvaluatePasses(unittest.TestCase):
     def test_evaluate_quick(self):
         p = subprocess.run([os.path.join(ROOT, "evaluate"), OPT, "--fuzz", "100"], capture_output=True, text=True,

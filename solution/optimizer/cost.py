@@ -185,6 +185,7 @@ class Estimator:
             n.a["cost"] = c
             total += c
         self.prog.est_cost = total
+        self.prog.space_rows = self.space_rows   # row counts per row space, for the passes
         return total
 
     def _set(self, v, **kw):
