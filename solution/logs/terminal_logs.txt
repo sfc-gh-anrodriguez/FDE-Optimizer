@@ -188,3 +188,142 @@ cost estimate / actual: median 1.036  p10 0.810  p90 1.580  (n=599)
    q0006 estimate/actual = 0.979
    q0007 estimate/actual = 0.992
    q0008 estimate/actual = 0.902
+
+
+================================================================================
+PHASE 3 terminal log   [2026-12-12 18:34:07 CST]
+================================================================================
+# Pass 1: DCE, copy propagation, unused LOAD removal
+$ python3 solution/scripts/quick.py        (first attempt: pass not wired into cli.py, 0.0% everywhere)
+$ grep -n PASSES solution/optimizer/cli.py  -> PASSES = []   (my edit had not matched; replaced with load_passes())
+$ python3 solution/scripts/quick.py
+q0001 -9.2% | q0002 -2.5% | q0003 -0.8% | q0004 -26.4% | q0005 -14.4% | q0006 -3.8% | q0007 -16.4% | q0008 -18.0%
+TOTAL 60363 -> 52342 (-13.3%)
+$ python3 -m unittest solution.tests.test_optimizer   -> FAILED (1): test compared `cycles` too; relaxed to compare
+  results + assert no cycle regression.  Then: Ran 21 tests OK
+$ ./evaluate ./optimize -> 703 cases, 21.6% fewer cycles, no defects (rc=0)   [commit 690bb97]
+
+# Pass 2: constant folding, algebraic simplification, CSE/GVN
+$ python3 solution/scripts/quick.py -> TOTAL -14.5%
+$ ./evaluate ./optimize -> 23.2% fewer, no defects
+$ python3 -m unittest solution.tests.test_optimizer.TestPasses -> FAILED (2): EQ b,b and AND c,FALSE were not folded
+  cause: the fixed-point loop only kept a plan on a STRICT cost improvement, so equal-cost folds were discarded
+  fix: ties go to the newer plan; also rebased FILL's length operand so the replaced predicate can die
+$ MINIVM_OPT_DEBUG=1 ./optimize /tmp/p/e.mini -> LOAD b / FILL m, TRUE, b / OUT m
+$ python3 -m unittest solution.tests.test_optimizer -> Ran 33 tests OK
+$ ./evaluate ./optimize -> 23.2% fewer, no defects (rc=0)   [commit 0f2193e]
+
+# Pass 3: filter staging, cost-ordered conjuncts, filter before SORT
+$ ./optimize /tmp/p/f.mini   (cheap INT filter + expensive UPPER/CAT/EQ)
+  first attempt: unchanged - the staged plan left the old predicate nodes alive so the cost guard rejected it
+  fix: util.sweep() inside the pass; then 945 -> 206 cycles
+$ python3 solution/scripts/quick.py -> TOTAL -21.2% (q0004 -47.2%)
+$ ./evaluate ./optimize -> 2 DEFECTS:
+  DEFECT [optimized_program_error] fuzz#20240932 on dataset plain: error: line 7: GT: expected a number, got BOOL
+  DEFECT [optimized_program_error] fuzz#20240977 on dataset tiny: error: line 13: AND: expected a BOOL, got INT
+  diagnosis: emitted programs had two live values under one register name (WRAP r12 / LE r12). Root cause: passes
+  mutate the IR in place, so the `best` Program held by the fixed-point loop was being corrupted by a later pass.
+  fix: snapshot the best plan as TEXT when accepted.
+$ python3 -m unittest solution.tests.test_optimizer -> FAILED (1): test_topk_filter_push_keeps_prefix_semantics
+  'row count differs: original 2 vs optimized 5' -> filtering does NOT commute with TOPK. Restricted rewrite B to
+  SORT only and added 3 TOPK-then-filter cases to the evaluator corpus (98 handcrafted cases).
+$ python3 -m unittest solution.tests.test_optimizer -> Ran 38 tests OK
+$ ./evaluate ./optimize -> 706 cases, 23.6% fewer, no defects (rc=0)   [commit c413ddc]
+
+# Pass 4: late materialization (gather-chain fusion)
+$ python3 solution/scripts/quick.py -> TOTAL -25.7% (q0004 -55.6%)
+$ python3 -m unittest -> FAILED (1): test_filter_pushed_before_sort - latemat had already composed the gathers, so
+  the filter-before-SORT pattern no longer matched. Fix: run filters BEFORE latemat in the pipeline.
+$ python3 solution/scripts/quick.py -> TOTAL -25.9% ; Ran 41 tests OK
+$ ./evaluate ./optimize -> 24.7% fewer, no defects (rc=0)   [commit e0a5742]
+
+# Pass 5: join kind, SORT+SLICE -> TOPK, redundant SORT removal
+$ ./optimize /tmp/p/ss.mini -> TOPK q, 3, a DESC NL, i ASC NF     (SORT+SLICE fused)
+$ ./optimize /tmp/p/sc.mini -> LOAD q, lines.l_qty / OUT q        (sorted constraint: SORT -> IOTA -> erased)
+$ python3 solution/scripts/quick.py -> q0004 -53.2%, q0005 -14.4%  (WORSE than pass 4: my fresh cost.Estimator did
+  not know join/filter cardinalities). Fix: cost.estimate now exposes prog.space_rows; passes use real row counts.
+  -> TOTAL -28.4% (q0004 -56.3%)
+$ ./evaluate ./optimize -> 33.4% fewer, no defects, but 56 runs where optimized cost MORE
+  (stats-based NLJOIN choices blowing up on datasets with a different shape)
+$ with a 2x margin both ways -> 31.6% fewer, 25 runs worse
+$ one-way rule (only towards HJOIN) -> 33.8% fewer, 0 runs worse, no defects   <-- kept
+$ python3 -m unittest -> FAILED (2): (a) my test program had mismatched OUT lengths; (b) TOPK fusion was gated by
+  the join margin although its equivalence is exact. Fixed both.
+$ python3 -m unittest solution.tests.test_optimizer -> Ran 46 tests OK
+$ ./evaluate ./optimize -> 706 cases, 33.8% fewer cycles, 0 runs worse, no defects (rc=0)   [commit e5b4968]
+
+# Final: benchmarks
+$ python3 solution/scripts/quick.py
+q0001    OK     13766 ->   10721   -22.1%  lines  89 ->  47 
+q0002    OK      3617 ->    3529    -2.4%  lines  41 ->  42 
+q0003    OK      8562 ->    7842    -8.4%  lines  32 ->  27 
+q0004    OK     18442 ->    8066   -56.3%  lines 121 ->  67 
+q0005    OK      5518 ->    4375   -20.7%  lines  79 ->  52 
+q0006    OK      6338 ->    6100    -3.8%  lines  34 ->  27 
+q0007    OK      2596 ->    1987   -23.5%  lines  49 ->  31 
+q0008    OK      1524 ->    1249   -18.0%  lines  31 ->  21 
+TOTAL      60363 ->   43869  -27.3%
+
+$ python3 solution/scripts/benchmark.py --fuzz 300
+# Benchmarks
+
+Generated by `python3 solution/scripts/benchmark.py --fuzz 300 --seed 99` on 2026-12-12.
+
+Cycles are what `bin/minivm` reports. Every optimized program is also checked for
+result equivalence (ordered or multiset per the rules in ARCHITECTURE section 3);
+a mismatch would be listed under Problems below.
+
+## Summary
+
+| Suite | Programs | Cycles before | Cycles after | Reduction |
+|---|---|---|---|---|
+| examples | 8 | 60363 | 43869 | 27.3% |
+| synthetic | 10 | 12732 | 7464 | 41.4% |
+| fuzz | 298 | 372189 | 256936 | 31.0% |
+| **all** | **316** | **445284** | **308269** | **30.8%** |
+
+## Optimizer latency (wall clock per program, includes interpreter startup)
+
+| Programs | Median | p95 | Max | Limit |
+|---|---|---|---|---|
+| 318 | 53 ms | 61 ms | 212 ms | 1000 ms |
+
+## Examples
+
+| Program | Before | After | Reduction | Latency |
+|---|---|---|---|---|
+| q0004 | 18442 | 8066 | 56.3% | 60 ms |
+| q0007 | 2596 | 1987 | 23.5% | 80 ms |
+| q0001 | 13766 | 10721 | 22.1% | 94 ms |
+| q0005 | 5518 | 4375 | 20.7% | 61 ms |
+| q0008 | 1524 | 1249 | 18.0% | 53 ms |
+| q0003 | 8562 | 7842 | 8.4% | 55 ms |
+| q0006 | 6338 | 6100 | 3.8% | 56 ms |
+| q0002 | 3617 | 3529 | 2.4% | 62 ms |
+
+## Synthetic
+
+| Program | Before | After | Reduction | Latency |
+|---|---|---|---|---|
+| sorted_table_sort | 1404 | 274 | 80.5% | 58 ms |
+| two_filters_string_first | 985 | 273 | 72.3% | 54 ms |
+| filter_wide_gather | 485 | 190 | 60.8% | 56 ms |
+| nested_loop_join | 3188 | 1304 | 59.1% | 62 ms |
+| date_filter_pipeline | 435 | 305 | 29.9% | 56 ms |
+| sort_then_filter | 668 | 481 | 28.0% | 54 ms |
+| join_chain_wide | 3362 | 2574 | 23.4% | 55 ms |
+| sort_slice_topn | 385 | 311 | 19.2% | 50 ms |
+| redundant_recompute | 276 | 242 | 12.3% | 56 ms |
+| group_aggregate | 1544 | 1510 | 2.2% | 59 ms |
+
+## Fuzz (optimized against one dataset's stats, measured on another)
+
+298 generated programs over generated schemas. Distribution of per-program reduction:
+
+| Min | p10 | Median | p90 | Max | Programs made slower |
+|---|---|---|---|---|---|
+| 0.0% | 11.4% | 34.5% | 56.7% | 79.4% | 0 |
+
+## Problems
+
+None: every optimized program matched its original.

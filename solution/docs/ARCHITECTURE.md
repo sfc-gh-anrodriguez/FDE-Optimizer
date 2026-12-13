@@ -273,6 +273,96 @@ program.mini --syntax.parse--> [Instr] --ir.build--> SSA Program --analysis.anal
   - **Latency:** end to end, median about 50 ms and p95 about 56 ms over 607 programs, with one 126 ms outlier.
   - **Correctness:** `./evaluate ./optimize` finds 0 defects in 703 cases (29.8 s).
 
+### 5.2 Passes as implemented (Phase 3)
+
+Pipeline order (`cli.load_passes`), run in a fixed-point loop of at most 4 rounds:
+`dce -> fold -> filters -> latemat -> plans`. Each pass returns a **new** Program built by
+`passes/util.rebuild` (emit, re-parse, re-analyze, re-cost), so facts and costs always
+describe the code that will be printed.
+
+The loop keeps the cheapest plan seen, snapshotted **as text** at the moment it is
+accepted. Passes rewrite the IR in place, so holding a Program object would let a later
+pass mutate the plan we meant to keep. (That was a real defect the evaluator caught:
+it produced programs where two live values were emitted with the same register name.)
+Ties go to the newer plan, since an equal-cost simplification can enable later passes.
+
+| Pass | File | Rewrites |
+|---|---|---|
+| 1 | `passes/dce.py` | Dead-code elimination (fixpoint), unused `LOAD` removal, and copy propagation of `GATHER` through an identity `IOTA` |
+| 2 | `passes/fold.py` | Three-valued-logic and algebraic identities, `check`-bound tautologies, CSE/GVN |
+| 3 | `passes/filters.py` | Cost-ordered conjunct staging, filter before `SORT` |
+| 4 | `passes/latemat.py` | Gather-chain fusion (late materialization), projection pruning |
+| 5 | `passes/plans.py` | `NLJOIN` to `HJOIN`, `SORT`+`SLICE` to `TOPK`, redundant `SORT` removal |
+
+`passes/relocate.py` is the shared primitive: it finds the *boundary* of an element-wise
+subgraph and re-emits that subgraph over a different set of rows. Relocation only ever
+*removes* rows from an instruction's input, so it cannot introduce an error the original
+program would not hit.
+
+**Pass 1 (DCE, copy propagation).** The largest win: legacy programs gather every column
+at every stage and output a few. Removing an instruction that might error is sound, because
+the spec allows any behavior when the input program errors, and removal can only turn an
+erroring program into a working one.
+
+**Pass 2 (folding, simplification, CSE).** Legality notes:
+- `x = x` is NULL where x is NULL, so it folds to TRUE only when `not_null`/`key` proves
+  x non-NULL. `IS` is never NULL, so `x IS x` always folds.
+- `FALSE AND x` is FALSE and `TRUE OR x` is TRUE even for NULL x; `TRUE AND x` is x.
+- `IS NULL` becomes `ISNULL`: same result, and `ISNULL` pays no string bytes.
+- Arithmetic identities apply to INT only. `MUL n, 1` on a NUM is left alone, because
+  NUM keeps its printed scale and the rewrite must not change the spelling of a value.
+- `check` bounds give tautologies and contradictions (`q >= 1` where `check` is `[1,10]`),
+  but only for non-NULL columns, and never from `stats`.
+- A folded comparison becomes `FILL`, whose length operand is rebased to the earliest
+  column of the same row space, so the predicate it replaced can die.
+- CSE is value numbering over pure ops, normalising symmetric operands (`ADD`, `MUL`,
+  `AND`, `OR`, `EQ`, `NE`, `IS`), which also removes duplicate `LOAD`s.
+
+**Pass 3 (filters).** `IDX` over an `AND` tree evaluates every conjunct on every row.
+The pass stages the filters instead, ordering conjuncts by `cost / (1 - selectivity)` from
+the cost model, composing positions with `GATHER`. Since `AND` is TRUE only when both sides
+are TRUE, staged filtering selects exactly the same rows in the same order, and later
+conjuncts run on fewer rows. On a synthetic case (cheap INT equality plus an expensive
+`UPPER`/`CAT`/`EQ` chain) this is 985 to 273 cycles. The pass also moves a filter from
+after a `SORT` to before it, because a stable sort and a filter commute.
+**`TOPK` is excluded**: `filter(TOPK_n(X))` keeps a subset of those n rows, while
+`TOPK_n(filter(X))` refills the buffer from the survivors, so they select different rows.
+A unit test caught this, and three `TOPK`-then-filter cases were added to the evaluator
+corpus to close the gap.
+
+**Pass 4 (late materialization).** `GATHER(GATHER(c,k),i)` becomes `GATHER(c, GATHER(k,i))`:
+by definition `d[t] = c[k[i[t]]]`. A `GATHER` costs 1 per value produced and pays no string
+bytes, so N columns through L stages collapse to one shared composed index per stage plus
+one gather per column at the final (smallest) cardinality. Value numbering shares the
+composed index and DCE deletes the wide intermediates, which is also projection pruning.
+Index validity is preserved: `k` indexes `c` and `i` indexes `k`.
+
+**Pass 5 (plans).**
+- `NLJOIN` to `HJOIN` by cost, **never the reverse**. The docs state the two give identical
+  results, errors included, so the choice is purely cost. The risks are asymmetric: `HJOIN`
+  is linear in `|L| + |R|`, so if the sample understates the data it loses a few cycles on
+  tiny inputs, while `NLJOIN` is quadratic and would blow up (the VM allows 10,000 rows per
+  table, i.e. up to 1e8 row pairs). A 2x predicted margin is required on top. Measured:
+  the one-way rule gives **33.8% fewer cycles with 0 regressions**, while the symmetric
+  rule reached 33.4% but made 56 of 3,192 runs slower.
+- On build-side selection: MiniVM's `HJOIN` costs 6 plus key bytes *per row of either side*,
+  so the cost is symmetric and there is no cheaper build side to choose. Swapping inputs
+  would only change the output order (pairs are ordered by left then right position)
+  without saving a cycle, so the pass does not do it.
+- `SORT` + `SLICE` fused to `TOPK`, which is exact (`TOPK` is defined as the first n of the
+  same order, ties included) and gated on a plain cost comparison.
+- A `SORT` whose keys are an `ASC NF` prefix of a table's `sorted` columns, read directly
+  from that table, becomes `IOTA`: a stable sort of already-ordered rows is the identity.
+  Copy propagation and DCE then erase it entirely.
+
+**Results** (see `BENCHMARKS.md`): 30.8% fewer cycles over 316 programs, 0 made slower,
+0 mismatches, p95 optimizer latency 61 ms. `./evaluate ./optimize`: 33.8% fewer cycles over
+706 cases, 0 defects.
+
+**Not implemented** (candidates, in `PLAN.md` terms): pushing filters *below* a join into
+its base tables, join reordering, eliminating a join proven 1-to-1 by `key` + `refs` +
+`not_null` when the dimension columns are unused, and `GROUP`-key filter pushdown.
+
 ## 6. Folder structure and file inventory
 
 ```text
@@ -309,7 +399,7 @@ solution/
 | `solution/tests/mutants/mutants.py` | new (Phase 1) | Mock optimizers: 3 valid (identity, reorder when order is unspecified, DCE+rename) and 21 buggy |
 | `solution/docs/PLAN.md` | planned | Written plan for "a few days and unlimited compute" |
 | `solution/docs/AI_USAGE.md` | planned | Models used and token/spend estimate |
-| `solution/docs/BENCHMARKS.md` | planned | Cycle reductions per program |
+| `solution/docs/BENCHMARKS.md` | new (Phase 3) | Generated benchmark report: cycles before/after per suite and program, latency percentiles |
 | `solution/evaluator/minimize.py` | planned | Delta-debugging of failures |
 | `solution/optimizer/cli.py` | new (Phase 2) | Entry point: 0.80 s budget (cooperative plus SIGALRM), pipeline, sanity checks, verbatim fallback, `--report` |
 | `solution/optimizer/syntax.py` | new (Phase 2) | Strict parser: opcode signature table, literal rules, exact literal text |
@@ -317,10 +407,17 @@ solution/
 | `solution/optimizer/schema.py` | new (Phase 2) | Schema loader: hard constraints vs stats, kept strictly separate |
 | `solution/optimizer/analysis.py` | new (Phase 2) | Types, nullability, row spaces, position provenance, error-safety, output-order requirement |
 | `solution/optimizer/cost.py` | new (Phase 2) | Analytical cycle estimator (cycles.md) with stats-based cardinality and selectivity |
-| `solution/optimizer/passes/*.py` | planned | Rewrite passes (Phase 3+), registered in `cli.PASSES` |
-| `solution/tests/test_optimizer.py` | new (Phase 2) | 21 tests: parser (accept/reject/idempotence/literal text), round-trip semantics, analysis facts, cost accuracy, stats isolation, safety wrapper, latency, quick evaluate |
+| `solution/optimizer/passes/util.py` | new (Phase 3) | rebuild (emit/re-parse/re-analyze), liveness, dead-code sweep |
+| `solution/optimizer/passes/relocate.py` | new (Phase 3) | Expression boundary/clone primitive: recompute a subgraph over different rows |
+| `solution/optimizer/passes/dce.py` | new (Phase 3) | Pass 1: DCE, unused LOADs, copy propagation |
+| `solution/optimizer/passes/fold.py` | new (Phase 3) | Pass 2: constant folding, algebraic and 3VL identities, CSE/GVN |
+| `solution/optimizer/passes/filters.py` | new (Phase 3) | Pass 3: cost-ordered conjunct staging, filter before SORT |
+| `solution/optimizer/passes/latemat.py` | new (Phase 3) | Pass 4: gather-chain fusion, projection pruning |
+| `solution/optimizer/passes/plans.py` | new (Phase 3) | Pass 5: join kind, SORT+SLICE to TOPK, redundant SORT removal |
+| `solution/tests/test_optimizer.py` | new (Phase 2, extended Phase 3) | 46 tests: parser (accept/reject/idempotence/literal text), round-trip semantics, analysis facts, cost accuracy, stats isolation, safety wrapper, latency, quick evaluate; plus 25 pass-level tests (DCE/copy propagation, 3VL folding, CSE, filter staging, filter-before-SORT, TOPK exclusion, gather fusion, join kind, sorted-constraint SORT removal) |
 | `solution/scripts/check_infra.py` | new (Phase 2) | Round-trip/fallback rate, latency percentiles, estimate-vs-actual over examples and N fuzz programs |
-| `solution/scripts/bench.py` | planned | Cycles before/after on examples and fuzz programs |
+| `solution/scripts/benchmark.py` | new (Phase 3) | Benchmarks examples, 10 synthetic query shapes and N fuzz programs (optimized on one dataset's stats, measured on another); writes BENCHMARKS.md |
+| `solution/scripts/quick.py` | new (Phase 3) | Fast per-example before/after cycles with equivalence check |
 | `solution/scripts/audit.py` | planned | Pre-submission audit: no binaries, wrappers run, time limits, logs present |
 
 ## 7. Verification that `bin/minivm` runs locally

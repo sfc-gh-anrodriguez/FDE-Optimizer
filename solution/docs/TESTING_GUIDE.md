@@ -137,3 +137,63 @@ Measured (macOS arm64):
 | `./evaluate ./optimize` (default, round-trip optimizer) | 703 cases, 0 defects, 29.8 s |
 | `check_infra.py --fuzz 600` | 599/599 valid programs re-emitted (0 fallbacks); latency median 51.6 ms, p95 56.3 ms, max 126.5 ms (one outlier); estimate/actual median 1.036, p10 0.81, p90 1.58; examples 0.90 to 1.02 |
 | interpreter startup plus imports | about 26 ms + about 10 ms; optimize work about 2 ms for q0004 |
+
+## 6. Optimization passes (Phase 3)
+
+```sh
+python3 solution/scripts/quick.py                        # per-example before/after cycles, with equivalence check
+python3 solution/scripts/benchmark.py --fuzz 300          # full benchmark; rewrites solution/docs/BENCHMARKS.md
+python3 -m unittest -v solution.tests.test_optimizer      # 46 tests, about 17 s
+./evaluate ./optimize                                    # must exit 0
+```
+
+`quick.py` prints, per example: result verdict, cycles before and after, the percentage
+change and the instruction count, then a total. `benchmark.py` runs three suites (the 8
+examples, 10 synthetic query shapes, and N fuzz programs optimized against one dataset's
+stats but measured on a *different* dataset) and writes the markdown report. Both scripts
+fail loudly if any optimized program's result differs from its original.
+
+Pass-level tests (in `test_optimizer.py`), all of which assert identical results and no
+cycle regression on top of the specific rewrite:
+
+| Class | Checks |
+|---|---|
+| `TestPasses` | unused LOADs/gathers removed; a dead erroring instruction removed; identity-gather copy propagation; CSE dedupes LOADs and symmetric ops but not `SUB`; `x = x` folded **only** when `not_null` proves it; `FALSE AND x`, `TRUE OR x`; `ISNULL`/`NVL` folded only on non-NULL columns; `check`-bound tautologies; NUM scale never altered; INT identities folded; string idempotence |
+| `TestFilterPasses` | cheap selective INT filter staged before an expensive string filter; filter moved before `SORT`; filter *not* moved when sorted columns are needed elsewhere; `TOPK` prefix semantics preserved; three-conjunct staging |
+| `TestLateMaterialization` | two-level gather chains composed; join-chain columns materialized once; unused columns never gathered |
+| `TestPlanPasses` | `SORT`+`SLICE` to `TOPK`; `SORT` kept when the full order is used; redundant `SORT` removed via the `sorted` constraint; **not** removed for `DESC`, non-prefix keys, or `NL`; `NLJOIN` to `HJOIN` but never the reverse |
+
+### Debugging a pass
+
+```sh
+MINIVM_OPT_DEBUG=1 ./optimize prog.mini schema.json     # reports a fallback and why
+./optimize --report prog.mini schema.json               # analysis facts + estimated cycles
+MINIVM_OPT_BUDGET=0 ./optimize prog.mini schema.json    # force the deadline path (prints the original)
+```
+
+To see each pass in isolation, import them directly (note both `solution/optimizer` and
+`solution/evaluator` contain a `cli.py`, so load the optimizer's by path):
+
+```python
+import importlib.util, sys
+sys.path.insert(0, "solution/optimizer")
+import schema as sm, ir
+spec = importlib.util.spec_from_file_location("ocli", "solution/optimizer/cli.py")
+cli = importlib.util.module_from_spec(spec); spec.loader.exec_module(cli)
+sch = sm.load("examples/schema.json")
+prog = cli.compile_program(open("examples/programs/q0004.mini").read(), sch)
+from passes import dce, fold, filters, latemat, plans
+for name, fn in [("dce", dce.run), ("fold", fold.run), ("filters", filters.run),
+                 ("latemat", latemat.run), ("plans", plans.run)]:
+    prog = fn(prog, sch, lambda: None)
+    print("----", name, prog.est_cost); print(ir.emit(prog))
+```
+
+### Measured after Phase 3
+
+| Run | Result |
+|---|---|
+| `./evaluate ./optimize` | 706 cases, **0 defects**, 33.8% fewer cycles, 0 runs where the optimized program cost more, about 35 s |
+| `benchmark.py --fuzz 300` | 316 programs, **30.8% fewer cycles**, 0 made slower, 0 mismatches; latency median 53 ms, p95 61 ms, max 212 ms |
+| `quick.py` (examples) | 60363 -> 43869 cycles (-27.3%); best q0004 -56.3%, worst q0002 -2.4% |
+| `test_optimizer.py` | 46 tests, about 17 s |
