@@ -3,30 +3,72 @@
 This answers requirement 3 of the one-pager ("Which AI models you used, and roughly how many
 tokens or how much spend") and documents how the work was actually done.
 
-> **[TODO — Angel to fill in manually]**
+## AI models, tokens and credits
+
+These numbers are **exact, metered values from Snowflake**, not estimates: queried from
+`SNOWFLAKE.ACCOUNT_USAGE.SNOWFLAKE_COCO_USAGE_HISTORY` for every billing record whose
+`THREAD_ID` matches this conversation (236 of 237 records in the session's time window share
+one `THREAD_ID`; the single unmatched record carries 0 tokens) and whose `USAGE_TIME` falls
+inside this session's span, `2026-12-12T22:07:13Z` to `2026-12-13T01:31:27Z` (all via the
+`desktop` interface, i.e. the Cortex Code desktop app). Reproduce with:
+
+```sql
+SELECT f.key AS model, t.*
+FROM SNOWFLAKE.ACCOUNT_USAGE.SNOWFLAKE_COCO_USAGE_HISTORY t,
+     LATERAL FLATTEN(input => t.TOKENS_GRANULAR) f
+WHERE t.USER_NAME = CURRENT_USER()
+  AND t.USAGE_TIME BETWEEN '2026-12-12 22:07:00' AND '2026-12-13 01:35:00';
+```
+
+| Item | Value |
+|---|---|
+| AI models used | `claude-opus-5`, `claude-opus-5-5`, `claude-sonnet-5`, `claude-sonnet-5-5` (primary); trace amounts of `claude-haiku-5-5` and `openai-gpt-5.6-luna` from background/title tasks |
+| Total tokens | **92,741,350** |
+| Input tokens (uncached) | 614,604 |
+| Cache-read input tokens | 78,697,092 |
+| Cache-write input tokens | 13,034,707 |
+| Output tokens | 394,947 |
+| Snowflake Cortex credits | **26.3236** |
+| Other tools used | None beyond Cortex Code's own built-in tools (bash, file editing, Snowflake SQL, web search/docs search) — no external AI services |
+| Wall-clock session time | 3h 24m (22:07:13 to 01:31:27 UTC, 2026-12-12 to 2026-12-13) |
+| My own hands-on time | `[TODO — Angel to fill in: time spent actively reviewing/directing vs. the agent running autonomously]` |
+
+Per-model breakdown (credits, descending):
+
+| Model | Input | Cache read | Cache write | Output | Credits | % of credits |
+|---|---|---|---|---|---|---|
+| claude-opus-5 | 206 | 38,545,318 | 776,076 | 143,861 | 15.2468 | 57.9% |
+| claude-opus-5-5 | 120 | 15,210,902 | 564,539 | 118,846 | 4.6016 | 17.5% |
+| claude-sonnet-5 | 66 | 15,229,825 | 1,027,309 | 16,830 | 3.1805 | 12.1% |
+| claude-sonnet-5-5 | 102 | 7,824,229 | 1,059,523 | 108,064 | 2.5984 | 9.9% |
+| claude-haiku-5-5 | 362,769 | 1,847,849 | 9,604,078 | 6,106 | 0.6954 | 2.6% |
+| openai-gpt-5.6-luna | 683 | 1,481 | 3,182 | 598 | 0.0009 | <0.01% |
+| (unattributed, 0 credits) | 250,658 | 37,488 | 0 | 642 | 0.0000 | 0.0% |
+
+Nearly all cost (75% of credits) comes from `claude-opus-5` and `claude-opus-5-5`, used for the
+reasoning-heavy phases (optimizer analysis/cost model design, Phase 3 pass legality arguments,
+and debugging the two real defects). The overwhelming majority of tokens are cache reads
+(85% of the total): each turn re-sends the accumulated conversation and tool outputs, and
+prompt caching makes that re-send cheap rather than re-billing it at full input price.
+
+I did not request Snowflake's per-credit USD rate for this account, so no dollar figure is
+given; credits are Snowflake's standard, contract-independent unit of consumption, per the
+user's request.
+
+## Raw session files
+
+The one-pager asks for the agents' raw session files, complete and unedited.
+
+> **[TODO — additional session files]** If other agent sessions (besides this Cortex Code
+> conversation) contributed to this submission, attach and list them here:
 >
-> | Item | Value |
-> |---|---|
-> | AI model(s) used | `[TODO: e.g. claude-opus-5 via Snowflake Cortex Code]` |
-> | Approximate input tokens | `[TODO]` |
-> | Approximate output tokens | `[TODO]` |
-> | Approximate total tokens | `[TODO]` |
-> | Snowflake Cortex credits / USD spend | `[TODO]` |
-> | Other tools used | `[TODO: e.g. none / editor / shell only]` |
-> | Wall-clock session time | `[TODO]` |
-> | My own hands-on time | `[TODO]` |
->
-> **[TODO — additional agent session files]** The one-pager asks for the agents' raw session
-> files, complete and unedited. Attach them here and list them below:
->
-> - `[TODO: path/to/session-file-1]`
-> - `[TODO: path/to/session-file-2]`
->
-> The raw session transcript is committed at
-> [`solution/logs/session_raw.jsonl`](../logs/session_raw.jsonl): the complete, unedited
-> conversation history for this project (every user message, every assistant reply, and every
-> tool call and its result), copied byte-for-byte from the agent's own session history file.
-> It is not a hand-written summary and was not reconstructed after the fact.
+> - `[TODO: path/to/additional-session-file]`
+
+The raw session transcript for this conversation is committed at
+[`solution/logs/session_raw.jsonl`](../logs/session_raw.jsonl): the complete, unedited
+conversation history for this project (every user message, every assistant reply, and every
+tool call and its result), copied byte-for-byte from the agent's own session history file.
+It is not a hand-written summary and was not reconstructed after the fact.
 
 ---
 
